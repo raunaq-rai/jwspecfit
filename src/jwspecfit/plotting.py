@@ -733,7 +733,7 @@ def _draw_emission_line_markers(
 
 
 # 2-D panel share of the plot height, and the gap between the panels.
-_FRAC_2D = 0.4
+_FRAC_2D = 0.26
 _VSPACE_2D = 0.02
 
 
@@ -859,13 +859,13 @@ def plot_spectrum_interactive(
         (centre ``YTRACE + PROFCEN``; half-width = half the FWHM of the
         fitted profile).  Skipped if those keys are missing.
     contrast_control : bool
-        Add a colour bar and a column of contrast buttons spanning the
-        height of the 2-D panel, to its right (default ``True``).  Button
-        ``kσ`` sets the colour window to ``[sky - σ, sky + kσ]`` (asinh)
-        or ``[sky - kσ/2, sky + kσ]`` (linear), where *sky* is the median
-        and σ the robust (MAD) noise of the 2-D image.  High contrast
-        (small ``k``) is at the top.  Starts at ``20σ`` (asinh) or ``3σ``
-        (linear).  With ``False`` the *vmin_pct* / *vmax_pct* clip is
+        Add a colour bar and a contrast slider to the right of the 2-D
+        panel (default ``True``).  Each step ``k`` sets the colour window
+        to ``[sky - σ, sky + kσ]`` (asinh) or ``[sky - kσ/2, sky + kσ]``
+        (linear), where *sky* is the median and σ the robust (MAD) noise
+        of the 2-D image.  Dragging right lowers ``k`` (100σ to 2σ for
+        asinh, 30σ to 1σ for linear), i.e. raises the contrast.  Starts
+        at ``20σ`` (asinh) or ``3σ`` (linear).  With ``False`` the *vmin_pct* / *vmax_pct* clip is
         used and no controls are drawn.
     stretch_2d : {"asinh", "linear"}
         Colour stretch for the 2-D panel (default ``"asinh"``).
@@ -1179,10 +1179,14 @@ def plot_spectrum_interactive(
         # floor is k*sigma/2 for linear, and a fixed 1 sigma for asinh (whose
         # log wing would otherwise lift the sky to mid-colour).  Small k =
         # high contrast (faint features); large k = bright features
-        # unsaturated.  Ordered high -> low contrast, top -> bottom.
+        # unsaturated.  Ordered low -> high contrast, i.e. slider left ->
+        # right.
         contrast_levels: dict[str, tuple[float, float]] = {}
         if contrast_control and sigma > 0:
-            ks = (3, 10, 20, 50, 100) if use_asinh else (1.5, 3, 5, 10, 20)
+            if use_asinh:
+                ks = (100, 70, 50, 35, 20, 15, 10, 7, 5, 3, 2)
+            else:
+                ks = (30, 20, 15, 10, 7, 5, 3, 2, 1.5, 1)
             for k in ks:
                 floor = sigma if use_asinh else 0.5 * k * sigma
                 lo, hi = _stretch([sky - floor, sky + k * sigma])
@@ -1250,7 +1254,7 @@ def plot_spectrum_interactive(
             dragmode="zoom",
             legend=legend,
             width=1000,
-            height=700,
+            height=620,
         )
         fig.update_xaxes(exponentformat="none")
         # Bottom (1-D) panel labels + range.
@@ -1264,12 +1268,13 @@ def plot_spectrum_interactive(
             title_text="Spatial pix", showticklabels=False, row=1, col=1,
         )
         if contrast_levels:
-            # Vertical stack of buttons right of the 2-D panel (plotly
-            # sliders can only be horizontal).  Each button restyles zmin
-            # AND zmax together, so the window narrows/widens around the
-            # sky level — a real contrast change, not just saturating
-            # everything above a clip value.  Works in exported HTML.
-            buttons = [
+            # Short slider right of the 2-D panel (plotly sliders can only
+            # be horizontal); dragging right raises the contrast.  Each
+            # step restyles zmin AND zmax together, so the window narrows
+            # around the sky level — a real contrast change, not just
+            # saturating everything above a clip value.  Works in
+            # exported HTML.
+            steps = [
                 dict(
                     method="restyle",
                     args=[{"zmin": [lo], "zmax": [hi]}, [heatmap_idx]],
@@ -1277,24 +1282,32 @@ def plot_spectrum_interactive(
                 )
                 for label, (lo, hi) in contrast_levels.items()
             ]
+            y_sl = 1.0 - 0.5 * (1.0 - _VSPACE_2D) * _FRAC_2D  # panel middle
             fig.update_layout(
-                updatemenus=[dict(
-                    type="buttons", direction="down",
-                    buttons=buttons,
+                sliders=[dict(
+                    steps=steps,
                     active=list(contrast_levels).index(contrast_default),
-                    showactive=True,
-                    x=1.12, xanchor="left", y=1.0, yanchor="top",
-                    pad=dict(t=0, r=0),
-                    font=dict(size=9),
+                    x=1.12, xanchor="left", len=0.14,
+                    y=y_sl, yanchor="middle",
+                    pad=dict(t=0, b=0, l=0, r=0),
+                    currentvalue=dict(visible=False),
+                    ticklen=0, minorticklen=0,
+                    font=dict(size=1, color="rgba(0,0,0,0)"),
                 )],
-                margin=dict(r=140),
+                margin=dict(r=150),
             )
-            fig.add_annotation(
-                text="contrast", showarrow=False,
-                x=1.12, xref="paper", xanchor="left",
-                y=1.0, yref="paper", yanchor="bottom",
-                font=dict(size=11),
-            )
+            # Title and low/high-contrast end markers.
+            for text, x, xanchor, y, yanchor in (
+                ("contrast", 1.12, "left", y_sl + 0.04, "bottom"),
+                ("−", 1.12, "right", y_sl, "middle"),
+                ("+", 1.26, "left", y_sl, "middle"),
+            ):
+                fig.add_annotation(
+                    text=text, showarrow=False,
+                    x=x, xref="paper", xanchor=xanchor,
+                    y=y, yref="paper", yanchor=yanchor,
+                    font=dict(size=11),
+                )
         if bottom_margin is not None:
             fig.update_layout(margin=dict(b=bottom_margin))
     else:

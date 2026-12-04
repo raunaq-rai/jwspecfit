@@ -104,15 +104,15 @@ def test_asinh_stretch_and_contrast_buttons(tmp_path):
     peak = spec.sci_2d[int(YTRACE), NPIX // 4]
     assert np.nanmax(hm.z) == pytest.approx(np.arcsinh((peak - sky) / sigma))
 
-    (menu,) = fig.layout.updatemenus
-    labels = [b.label for b in menu.buttons]
-    assert labels[menu.active] == "20σ"
-    # Every button moves zmin AND zmax: a real contrast change.
-    for b in menu.buttons:
-        assert set(b.args[0]) == {"zmin", "zmax"}
-    # High contrast (narrow window) at the top, low at the bottom.
-    zmax = [b.args[0]["zmax"][0] for b in menu.buttons]
-    assert zmax == sorted(zmax)
+    (slider,) = fig.layout.sliders
+    labels = [st.label for st in slider.steps]
+    assert labels[slider.active] == "20σ"
+    # Every step moves zmin AND zmax: a real contrast change.
+    for st in slider.steps:
+        assert set(st.args[0]) == {"zmin", "zmax"}
+    # Dragging right narrows the window: higher contrast.
+    zmax = [st.args[0]["zmax"][0] for st in slider.steps]
+    assert zmax == sorted(zmax, reverse=True)
 
 
 def test_linear_stretch_and_no_controls(tmp_path):
@@ -121,7 +121,7 @@ def test_linear_stretch_and_no_controls(tmp_path):
         spec, lines=False, stretch_2d="linear", contrast_control=False,
     )
     hm = _heatmap(fig)
-    assert not fig.layout.updatemenus
+    assert not fig.layout.sliders
     assert hm.showscale is False
     # Percentiles ignore the zero padding.
     finite = np.asarray(hm.z)[:, 20:].ravel()
