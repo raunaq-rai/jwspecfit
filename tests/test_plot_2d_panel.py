@@ -4,6 +4,8 @@ Covers the extraction-aperture metadata read from msaexp headers, the
 aperture lines, the asinh stretch and the contrast buttons.
 """
 
+import warnings
+
 import numpy as np
 import pytest
 from astropy.io import fits
@@ -93,7 +95,9 @@ def test_asinh_stretch_and_contrast_buttons(tmp_path):
     spec = read_fits(
         _write_msaexp_like(tmp_path / "d.spec.fits", line_amp=500.0),
     )
-    fig = plot_spectrum_interactive(spec, lines=False, stretch_2d="asinh")
+    fig = plot_spectrum_interactive(
+        spec, lines=False, stretch_2d="asinh", normalise_2d=None,
+    )
     hm = _heatmap(fig)
     # Bright line is shown as asinh((f - sky) / sigma), sigma = MAD noise
     # of the real pixels in the displayed (cropped) rows.
@@ -145,7 +149,9 @@ def test_column_normalisation_gives_uniform_snr(tmp_path):
     spec = read_fits(_write_msaexp_like(tmp_path / "h.spec.fits"))
     assert spec.wht_2d is not None
     kw = dict(lines=False, stretch_2d="linear", contrast_control=False)
-    flux_l, flux_r = _half_spread(_heatmap(plot_spectrum_interactive(spec, **kw)).z)
+    flux_l, flux_r = _half_spread(
+        _heatmap(plot_spectrum_interactive(spec, normalise_2d=None, **kw)).z,
+    )
     assert flux_r / flux_l == pytest.approx(10.0, rel=0.15)
     hm = _heatmap(plot_spectrum_interactive(spec, normalise_2d="column", **kw))
     snr_l, snr_r = _half_spread(hm.z)
@@ -171,7 +177,10 @@ def test_continuum_subtraction_keeps_lines_and_drops_trace(tmp_path):
     spec = read_fits(path)
     # Add a bright continuum trace along the whole spectrum.
     spec.sci_2d[int(YTRACE), 20:] += 30.0
-    kw = dict(lines=False, contrast_control=False, stretch_2d="linear")
+    kw = dict(
+        lines=False, contrast_control=False, stretch_2d="linear",
+        normalise_2d=None,
+    )
     row = int(YTRACE) - 13  # crop starts at row 13
     plain = np.asarray(_heatmap(plot_spectrum_interactive(spec, **kw)).z)
     sub = np.asarray(_heatmap(
@@ -216,3 +225,20 @@ def test_default_linear_window_keeps_continuum_below_lines(tmp_path):
     line = np.asarray(hm.z)[row, NPIX // 4]
     assert 0.2 < (cont - lo) / (hi - lo) < 0.8  # continuum visible
     assert line > hi  # line saturates
+
+
+def test_default_uses_snr_only_when_wht_present(tmp_path):
+    kw = dict(lines=False, stretch_2d="linear", contrast_control=False)
+    with_wht = read_fits(_write_msaexp_like(tmp_path / "o.spec.fits"))
+    auto = _heatmap(plot_spectrum_interactive(with_wht, **kw)).z
+    snr = _heatmap(plot_spectrum_interactive(with_wht, normalise_2d="column", **kw)).z
+    np.testing.assert_array_equal(np.asarray(auto), np.asarray(snr))
+
+    no_wht = read_fits(
+        _write_msaexp_like(tmp_path / "p.spec.fits", with_wht=False),
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # auto must not warn without WHT
+        auto = _heatmap(plot_spectrum_interactive(no_wht, **kw)).z
+    flux = _heatmap(plot_spectrum_interactive(no_wht, normalise_2d=None, **kw)).z
+    np.testing.assert_array_equal(np.asarray(auto), np.asarray(flux))

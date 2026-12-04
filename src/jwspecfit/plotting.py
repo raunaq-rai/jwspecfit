@@ -760,7 +760,7 @@ def plot_spectrum_interactive(
     show_aperture: bool = True,
     contrast_control: bool = True,
     stretch_2d: str = "linear",
-    normalise_2d: str | None = None,
+    normalise_2d: str | None = "auto",
     continuum_window_2d: int | None = None,
     **read_kwargs,
 ) -> "go.Figure":
@@ -854,7 +854,11 @@ def plot_spectrum_interactive(
         panel (default ``(0.25, 0.75)`` keeps the middle 50 % of rows).
     show_aperture : bool
         Mark the 1-D extraction region on the 2-D panel with two dashed
-        lines at ``y0 ± half_width`` (default ``True``).  Taken from
+        lines at ``y0 ± half_width`` (default ``True``).  For msaexp's
+        optimal extraction these are the half-maximum points of the
+        extraction profile, not hard edges: about a quarter of the
+        profile weight lies outside them, and saturated lines look
+        wider than this on the display.  Taken from
         ``spec.meta["extract_y0"]`` / ``spec.meta["extract_hw"]``, which
         :func:`~jwspecfit.io.read_fits` fills from msaexp headers
         (centre ``YTRACE + PROFCEN``; half-width = half the FWHM of the
@@ -878,13 +882,14 @@ def plot_spectrum_interactive(
         internal structure instead of saturating, at the cost of being
         compressed towards the continuum.  The colour bar is then
         labelled in σ above sky.
-    normalise_2d : {None, "column"}
+    normalise_2d : {"auto", "column", None}
+        ``"auto"`` (default) is ``"column"`` when the spectrum has a
+        ``WHT`` image and ``None`` (flux) otherwise.
         ``"column"`` shows the 2-D image as per-pixel S/N,
         ``SCI * sqrt(WHT)``, using msaexp's inverse-variance ``WHT``
         image (``spec.wht_2d``).  A line in a noisy part of the grating
         is then shown at its significance rather than its flux.  Padding
         is left blank.  Warns and shows flux if there is no ``WHT``.
-        Default ``None``.
     continuum_window_2d : int or None
         Subtract the continuum from the 2-D image: each spatial row has a
         running median of this many wavelength pixels removed (after the
@@ -913,9 +918,9 @@ def plot_spectrum_interactive(
         raise ValueError(
             f"continuum_window_2d must be >= 3 pixels, got {continuum_window_2d!r}."
         )
-    if normalise_2d not in (None, "column"):
+    if normalise_2d not in (None, "auto", "column"):
         raise ValueError(
-            f"normalise_2d must be None or 'column', got {normalise_2d!r}."
+            f"normalise_2d must be None, 'auto' or 'column', got {normalise_2d!r}."
         )
     y_scale = _validate_y_scale(y_scale)
 
@@ -1150,6 +1155,8 @@ def plot_spectrum_interactive(
         finite_2d = np.isfinite(sci_crop) & (sci_crop != 0)
         if not np.any(finite_2d):
             finite_2d = np.isfinite(sci_crop)
+        if normalise_2d == "auto":
+            normalise_2d = "column" if spec0.wht_2d is not None else None
         if normalise_2d == "column":
             # Per-pixel S/N = SCI * sqrt(WHT) (WHT = inverse variance), so a
             # line in a noisy part of the grating is shown at its
