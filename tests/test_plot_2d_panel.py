@@ -164,3 +164,39 @@ def test_invalid_normalisation_raises(tmp_path):
     spec = read_fits(_write_msaexp_like(tmp_path / "j.spec.fits"))
     with pytest.raises(ValueError, match="normalise_2d"):
         plot_spectrum_interactive(spec, normalise_2d="row")
+
+
+def test_continuum_subtraction_keeps_lines_and_drops_trace(tmp_path):
+    path = _write_msaexp_like(tmp_path / "k.spec.fits", line_amp=50.0)
+    spec = read_fits(path)
+    # Add a bright continuum trace along the whole spectrum.
+    spec.sci_2d[int(YTRACE), 20:] += 30.0
+    kw = dict(lines=False, contrast_control=False, stretch_2d="linear")
+    row = int(YTRACE) - 13  # crop starts at row 13
+    plain = np.asarray(_heatmap(plot_spectrum_interactive(spec, **kw)).z)
+    sub = np.asarray(_heatmap(
+        plot_spectrum_interactive(spec, continuum_window_2d=21, **kw),
+    ).z)
+    cont_cols = slice(NPIX // 2 + 30, NPIX - 30)
+    assert np.nanmedian(plain[row, cont_cols]) == pytest.approx(30.0, abs=2.0)
+    assert abs(np.nanmedian(sub[row, cont_cols])) < 2.0  # trace removed
+    assert sub[row, NPIX // 4] == pytest.approx(50.0, abs=5.0)  # line kept
+
+
+def test_auto_stretch_is_linear_with_zero_floor_after_subtraction(tmp_path):
+    spec = read_fits(_write_msaexp_like(tmp_path / "l.spec.fits", line_amp=50.0))
+    fig = plot_spectrum_interactive(spec, lines=False, continuum_window_2d=21)
+    hm = _heatmap(fig)
+    (slider,) = fig.layout.sliders
+    assert [st.label for st in slider.steps][slider.active] == "10σ"
+    # Linear (untransformed) values, and every window starts at the sky.
+    assert np.nanmax(hm.z) > 40.0
+    sky = np.nanmedian(np.asarray(hm.z, dtype=float))
+    for st in slider.steps:
+        assert st.args[0]["zmin"][0] == pytest.approx(sky, abs=1e-9)
+
+
+def test_invalid_continuum_window_raises(tmp_path):
+    spec = read_fits(_write_msaexp_like(tmp_path / "m.spec.fits"))
+    with pytest.raises(ValueError, match="continuum_window_2d"):
+        plot_spectrum_interactive(spec, continuum_window_2d=1)

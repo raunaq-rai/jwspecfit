@@ -759,8 +759,9 @@ def plot_spectrum_interactive(
     y_crop: tuple[float, float] = (0.25, 0.75),
     show_aperture: bool = True,
     contrast_control: bool = True,
-    stretch_2d: str = "asinh",
+    stretch_2d: str = "auto",
     normalise_2d: str | None = None,
+    continuum_window_2d: int | None = None,
     **read_kwargs,
 ) -> "go.Figure":
     """Open and interactively plot one or more 1-D spectra.
@@ -867,8 +868,11 @@ def plot_spectrum_interactive(
         asinh, 30σ to 1σ for linear), i.e. raises the contrast.  Starts
         at ``20σ`` (asinh) or ``3σ`` (linear).  With ``False`` the *vmin_pct* / *vmax_pct* clip is
         used and no controls are drawn.
-    stretch_2d : {"asinh", "linear"}
-        Colour stretch for the 2-D panel (default ``"asinh"``).
+    stretch_2d : {"auto", "asinh", "linear"}
+        Colour stretch for the 2-D panel.  ``"auto"`` (default) is
+        ``"asinh"``, or ``"linear"`` when *continuum_window_2d* is set:
+        once the continuum is gone, a linear scale keeps the noise near
+        white while lines saturate, whereas asinh would lift the noise.
         ``"asinh"`` displays ``asinh((f - sky) / σ)`` (Lupton et al.
         1999): linear within ~1σ of the sky, logarithmic above, so the
         noise stays quiet and bright lines keep their structure instead
@@ -883,6 +887,15 @@ def plot_spectrum_interactive(
         is then shown at its significance rather than its flux.  Padding
         is left blank.  Warns and shows flux if there is no ``WHT``.
         Default ``None``.
+    continuum_window_2d : int or None
+        Subtract the continuum from the 2-D image: each spatial row has a
+        running median of this many wavelength pixels removed (after the
+        S/N conversion, if any).  The continuum trace then sits at ~0 and
+        only features narrower than the window remain, so emission lines
+        saturate before the continuum.  Choose a window several times the
+        line width in pixels (e.g. ``51`` for medium gratings); lines
+        broader than about half the window are partly removed.  Default
+        ``None`` (no subtraction).
     **read_kwargs
         Forwarded to the file reader when a *source* item is a path.
 
@@ -894,9 +907,13 @@ def plot_spectrum_interactive(
     from plotly.subplots import make_subplots
     from .io import Spectrum, read_fits, read_npz, _ujy_to_flam
 
-    if stretch_2d not in ("asinh", "linear"):
+    if stretch_2d not in ("auto", "asinh", "linear"):
         raise ValueError(
-            f"stretch_2d must be 'asinh' or 'linear', got {stretch_2d!r}."
+            f"stretch_2d must be 'auto', 'asinh' or 'linear', got {stretch_2d!r}."
+        )
+    if continuum_window_2d is not None and int(continuum_window_2d) < 3:
+        raise ValueError(
+            f"continuum_window_2d must be >= 3 pixels, got {continuum_window_2d!r}."
         )
     if normalise_2d not in (None, "column"):
         raise ValueError(
@@ -1152,6 +1169,18 @@ def plot_spectrum_interactive(
                 good = finite_2d & np.isfinite(wht) & (wht > 0)
                 sci_crop = np.where(good, sci_crop * np.sqrt(np.where(good, wht, 0.0)), np.nan)
                 finite_2d = good
+        if continuum_window_2d is not None and np.any(finite_2d):
+            # Per-row running median along wavelength = continuum (and the
+            # nod-negative continuum traces); NaN padding is skipped.
+            import pandas as pd
+
+            win = int(continuum_window_2d)
+            rows = pd.DataFrame(np.where(finite_2d, sci_crop, np.nan).T)
+            cont = rows.rolling(
+                win, center=True, min_periods=max(1, win // 4),
+            ).median().to_numpy().T
+            sci_crop = np.where(finite_2d, sci_crop - cont, np.nan)
+            finite_2d = np.isfinite(sci_crop)
         if np.any(finite_2d):
             vmin, vmax = np.nanpercentile(
                 sci_crop[finite_2d], [vmin_pct, vmax_pct],
@@ -1165,7 +1194,12 @@ def plot_spectrum_interactive(
             vals = sci_crop[finite_2d]
             sky = float(np.median(vals))
             sigma = 1.4826 * float(np.median(np.abs(vals - sky)))
-        use_asinh = stretch_2d == "asinh" and sigma > 0
+        contsub = continuum_window_2d is not None
+        if stretch_2d == "auto":
+            stretch = "linear" if contsub else "asinh"
+        else:
+            stretch = stretch_2d
+        use_asinh = stretch == "asinh" and sigma > 0
 
         def _stretch(f):
             """Map flux to display units: asinh of (f - sky)/sigma, or f."""
@@ -1177,7 +1211,9 @@ def plot_spectrum_interactive(
 
         # Contrast levels: window [sky - floor, sky + k*sigma].  The
         # floor is k*sigma/2 for linear, and a fixed 1 sigma for asinh (whose
-        # log wing would otherwise lift the sky to mid-colour).  Small k =
+        # log wing would otherwise lift the sky to mid-colour).  With the
+        # continuum subtracted the floor is 0, so the noise (mostly below
+        # 2 sigma) stays near white and only lines reach the top.  Small k =
         # high contrast (faint features); large k = bright features
         # unsaturated.  Ordered low -> high contrast, i.e. slider left ->
         # right.
@@ -1188,10 +1224,20 @@ def plot_spectrum_interactive(
             else:
                 ks = (30, 20, 15, 10, 7, 5, 3, 2, 1.5, 1)
             for k in ks:
-                floor = sigma if use_asinh else 0.5 * k * sigma
+                if contsub:
+                    floor = 0.0
+                elif use_asinh:
+                    floor = sigma
+                else:
+                    floor = 0.5 * k * sigma
                 lo, hi = _stretch([sky - floor, sky + k * sigma])
                 contrast_levels[f"{k:g}σ"] = (float(lo), float(hi))
-            contrast_default = "20σ" if use_asinh else "3σ"
+            # With the continuum removed, start at a window where lines
+            # of ~10 sigma saturate and the noise stays near white.
+            if contsub:
+                contrast_default = "10σ"
+            else:
+                contrast_default = "20σ" if use_asinh else "3σ"
             vmin, vmax = contrast_levels[contrast_default]
 
         # Colour bar spans the 2-D panel only.  Under asinh its ticks are
