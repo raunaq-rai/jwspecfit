@@ -399,6 +399,10 @@ def read_fits(
                     sci_2d = np.asarray(cand, dtype=float)
             except Exception:  # pragma: no cover — never block the 1-D read
                 sci_2d = None
+        if sci_2d is not None:
+            aperture = _read_extraction_aperture(hdul)
+            if aperture is not None:
+                meta["extract_y0"], meta["extract_hw"] = aperture
 
     meta.update({"filename": path.name, "filter": filt})
     file_R = meta.pop("_R", None)
@@ -419,6 +423,61 @@ def read_fits(
         meta=meta,
         sci_2d=sci_2d,
     )
+
+
+def _read_extraction_aperture(hdul) -> tuple[float, float] | None:
+    """Spatial centre and half-width (pixels) of an msaexp 1-D extraction.
+
+    The centre is ``YTRACE + PROFCEN`` (as msaexp's own 2-D plot uses).
+    The half-width is half the FWHM of the fitted extraction profile
+    (``PROF1D['pfit']``).  ``PROFSIG`` is not used because it is only the
+    extra width added in quadrature to the PSF, not the total width.  If
+    there is no usable profile, the fixed-aperture keys
+    ``APER_Y0 ± APER_DY`` are used instead.
+
+    Parameters
+    ----------
+    hdul : astropy.io.fits.HDUList
+        Open msaexp ``.spec.fits`` file.
+
+    Returns
+    -------
+    (float, float) or None
+        ``(y0, half_width)`` in rows of the ``SCI`` image, or ``None``
+        when the file carries no extraction information.
+    """
+    names = [h.name for h in hdul]
+    if "SPEC1D" not in names:
+        return None
+    hdr = hdul["SPEC1D"].header
+
+    if "YTRACE" in hdr and "PROF1D" in names:
+        y0 = float(hdr["YTRACE"]) + float(hdr.get("PROFCEN", 0.0))
+        try:
+            tab = hdul["PROF1D"].data
+            pix = np.asarray(tab["pix"], dtype=float)
+            pfit = np.asarray(tab["pfit"], dtype=float)
+        except (KeyError, TypeError):
+            pix = pfit = None
+        if pfit is not None and np.any(np.isfinite(pfit)):
+            # Measure the FWHM on a fine grid: walk out from the peak
+            # to the first half-maximum crossing on each side (msaexp's
+            # nod-subtracted profile has negative wings further out).
+            fine = np.linspace(pix.min(), pix.max(), 20 * len(pix))
+            prof = np.interp(fine, pix, np.nan_to_num(pfit))
+            ipk = int(np.argmax(prof))
+            half = 0.5 * prof[ipk]
+            if half > 0:
+                below = prof < half
+                left = np.nonzero(below[:ipk])[0]
+                right = np.nonzero(below[ipk:])[0]
+                if left.size and right.size:
+                    fwhm = fine[ipk + right[0]] - fine[left[-1]]
+                    return y0, 0.5 * float(fwhm)
+
+    if "APER_Y0" in hdr and "APER_DY" in hdr:
+        return float(hdr["APER_Y0"]), float(hdr["APER_DY"])
+    return None
 
 
 def _read_one(

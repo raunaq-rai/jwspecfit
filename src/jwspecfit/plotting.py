@@ -751,6 +751,8 @@ def plot_spectrum_interactive(
     vmin_pct: float = 5.0,
     vmax_pct: float = 99.5,
     y_crop: tuple[float, float] = (0.25, 0.75),
+    show_aperture: bool = True,
+    contrast_control: bool = True,
     **read_kwargs,
 ) -> "go.Figure":
     """Open and interactively plot one or more 1-D spectra.
@@ -836,10 +838,27 @@ def plot_spectrum_interactive(
         mirror :func:`plot_2d_1d`).
     vmin_pct, vmax_pct : float
         Percentile clip for the 2-D colour scale (default ``5`` /
-        ``99.5``).
+        ``99.5``), ignoring exact zeros (msaexp padding).  Used as the
+        initial scale only when *contrast_control* is ``False``;
+        otherwise it is the ``pct`` button.
     y_crop : (float, float)
         Fractional crop ``(lo, hi)`` of the spatial axis on the 2-D
         panel (default ``(0.25, 0.75)`` keeps the middle 50 % of rows).
+    show_aperture : bool
+        Mark the 1-D extraction region on the 2-D panel with two dashed
+        lines at ``y0 ± half_width`` (default ``True``).  Taken from
+        ``spec.meta["extract_y0"]`` / ``spec.meta["extract_hw"]``, which
+        :func:`~jwspecfit.io.read_fits` fills from msaexp headers
+        (centre ``YTRACE + PROFCEN``; half-width = half the FWHM of the
+        fitted profile).  Skipped if those keys are missing.
+    contrast_control : bool
+        Add a colour bar and a vertical stack of contrast buttons to the
+        right of the 2-D panel (default ``True``).  Button ``kσ`` sets the
+        colour window to ``[sky - kσ/2, sky + kσ]``, where *sky* is the
+        median and σ the robust (MAD) noise of the 2-D image; smaller
+        ``k`` means higher contrast.  Starts at ``3σ``; the ``pct``
+        button gives the *vmin_pct* / *vmax_pct* clip.  With ``False``
+        the percentile clip is used and no controls are drawn.
     **read_kwargs
         Forwarded to the file reader when a *source* item is a path.
 
@@ -1079,21 +1098,66 @@ def plot_spectrum_interactive(
         y_hi_pix = max(y_lo_pix + 1, int(round(ny * y_crop[1])))
         sci_crop = sci[y_lo_pix:y_hi_pix, :]
         y_pix = np.arange(y_lo_pix, y_hi_pix)
-        finite = np.isfinite(sci_crop)
-        if np.any(finite):
+        # Exact zeros are msaexp padding / masked pixels (often >30 % of
+        # the image); leaving them in drags every percentile towards 0.
+        finite_2d = np.isfinite(sci_crop) & (sci_crop != 0)
+        if not np.any(finite_2d):
+            finite_2d = np.isfinite(sci_crop)
+        if np.any(finite_2d):
             vmin, vmax = np.nanpercentile(
-                sci_crop[finite], [vmin_pct, vmax_pct],
+                sci_crop[finite_2d], [vmin_pct, vmax_pct],
             )
         else:
             vmin, vmax = 0.0, 1.0
+
+        # Contrast levels: window [sky - k*sigma/2, sky + k*sigma], sigma
+        # the robust (MAD) noise.  Asymmetric so the background sits light
+        # and positive emission stands out.  Small k = high contrast
+        # (faint lines visible); large k = bright structure unsaturated.
+        # "pct" keeps the vmin_pct / vmax_pct clip.
+        contrast_levels: dict[str, tuple[float, float]] = {}
+        contrast_default = "pct"
+        if contrast_control and np.any(finite_2d):
+            vals = sci_crop[finite_2d]
+            sky = float(np.median(vals))
+            sigma = 1.4826 * float(np.median(np.abs(vals - sky)))
+            if sigma > 0:
+                for k in (1.5, 2, 3, 4, 6, 10, 20):
+                    contrast_levels[f"{k:g}σ"] = (
+                        sky - 0.5 * k * sigma, sky + k * sigma,
+                    )
+                contrast_default = "3σ"
+            contrast_levels["pct"] = (float(vmin), float(vmax))
+            vmin, vmax = contrast_levels[contrast_default]
+
+        # Colour bar sits beside the 2-D panel only (top 26 % of the plot area).
+        colorbar = dict(
+            x=1.01, xanchor="left",
+            y=1.0, yanchor="top", len=0.26, thickness=12,
+            title=dict(text="flux", side="right"),
+        )
         fig.add_trace(
             go.Heatmap(
                 x=wave_2d, y=y_pix, z=sci_crop,
                 colorscale=cmap_2d, zmin=vmin, zmax=vmax,
-                showscale=False, hoverinfo="skip",
+                showscale=contrast_control, colorbar=colorbar,
+                hoverinfo="skip",
             ),
             row=1, col=1,
         )
+        heatmap_idx = len(fig.data) - 1
+
+        if show_aperture:
+            y0_ap = spec0.meta.get("extract_y0")
+            hw_ap = spec0.meta.get("extract_hw")
+            if y0_ap is not None and hw_ap is not None:
+                for y_edge in (y0_ap - hw_ap, y0_ap + hw_ap):
+                    fig.add_hline(
+                        y=float(y_edge),
+                        line_width=1, line_dash="dash",
+                        line_color="orange",
+                        row=1, col=1,
+                    )
 
     # Legend below the plot at all times — top-right covered emission
     # lines on tall axes, and horizontal-bottom looks the same whether
@@ -1125,6 +1189,38 @@ def plot_spectrum_interactive(
         fig.update_yaxes(
             title_text="Spatial pix", showticklabels=False, row=1, col=1,
         )
+        if contrast_levels:
+            # Vertical stack of buttons right of the 2-D panel (plotly
+            # sliders can only be horizontal).  Each button restyles zmin
+            # AND zmax together, so the window narrows/widens around the
+            # sky level — a real contrast change, not just saturating
+            # everything above a clip value.  Works in exported HTML.
+            buttons = [
+                dict(
+                    method="restyle",
+                    args=[{"zmin": [lo], "zmax": [hi]}, [heatmap_idx]],
+                    label=label,
+                )
+                for label, (lo, hi) in contrast_levels.items()
+            ]
+            fig.update_layout(
+                updatemenus=[dict(
+                    type="buttons", direction="down",
+                    buttons=buttons,
+                    active=list(contrast_levels).index(contrast_default),
+                    showactive=True,
+                    x=1.12, xanchor="left", y=1.0, yanchor="top",
+                    pad=dict(t=0, r=0),
+                    font=dict(size=10),
+                )],
+                margin=dict(r=140),
+            )
+            fig.add_annotation(
+                text="contrast", showarrow=False,
+                x=1.12, xref="paper", xanchor="left",
+                y=1.0, yref="paper", yanchor="bottom",
+                font=dict(size=11),
+            )
         if bottom_margin is not None:
             fig.update_layout(margin=dict(b=bottom_margin))
     else:
