@@ -93,7 +93,7 @@ def test_asinh_stretch_and_contrast_buttons(tmp_path):
     spec = read_fits(
         _write_msaexp_like(tmp_path / "d.spec.fits", line_amp=500.0),
     )
-    fig = plot_spectrum_interactive(spec, lines=False)
+    fig = plot_spectrum_interactive(spec, lines=False, stretch_2d="asinh")
     hm = _heatmap(fig)
     # Bright line is shown as asinh((f - sky) / sigma), sigma = MAD noise
     # of the real pixels in the displayed (cropped) rows.
@@ -183,7 +183,7 @@ def test_continuum_subtraction_keeps_lines_and_drops_trace(tmp_path):
     assert sub[row, NPIX // 4] == pytest.approx(50.0, abs=5.0)  # line kept
 
 
-def test_auto_stretch_is_linear_with_zero_floor_after_subtraction(tmp_path):
+def test_zero_floor_after_continuum_subtraction(tmp_path):
     spec = read_fits(_write_msaexp_like(tmp_path / "l.spec.fits", line_amp=50.0))
     fig = plot_spectrum_interactive(spec, lines=False, continuum_window_2d=21)
     hm = _heatmap(fig)
@@ -200,3 +200,19 @@ def test_invalid_continuum_window_raises(tmp_path):
     spec = read_fits(_write_msaexp_like(tmp_path / "m.spec.fits"))
     with pytest.raises(ValueError, match="continuum_window_2d"):
         plot_spectrum_interactive(spec, continuum_window_2d=1)
+
+
+def test_default_linear_window_keeps_continuum_below_lines(tmp_path):
+    """Default view: continuum mid-colour, lines saturate first."""
+    spec = read_fits(_write_msaexp_like(tmp_path / "n.spec.fits", line_amp=50.0))
+    spec.sci_2d[int(YTRACE), 20:] += 3.0  # ~3 sigma continuum, left half
+    fig = plot_spectrum_interactive(spec, lines=False)
+    hm = _heatmap(fig)
+    (slider,) = fig.layout.sliders
+    assert [st.label for st in slider.steps][slider.active] == "7σ"
+    lo, hi = hm.zmin, hm.zmax
+    row = int(YTRACE) - 13
+    cont = np.nanmedian(np.asarray(hm.z)[row, 40:NPIX // 2 - 10])
+    line = np.asarray(hm.z)[row, NPIX // 4]
+    assert 0.2 < (cont - lo) / (hi - lo) < 0.8  # continuum visible
+    assert line > hi  # line saturates
