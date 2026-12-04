@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -731,6 +732,11 @@ def _draw_emission_line_markers(
         fig.update_layout(margin=dict(t=desired_t))
 
 
+# 2-D panel share of the plot height, and the gap between the panels.
+_FRAC_2D = 0.4
+_VSPACE_2D = 0.02
+
+
 def plot_spectrum_interactive(
     source: "Spectrum | str | Path | Sequence[Spectrum | str | Path]",
     *,
@@ -753,6 +759,8 @@ def plot_spectrum_interactive(
     y_crop: tuple[float, float] = (0.25, 0.75),
     show_aperture: bool = True,
     contrast_control: bool = True,
+    stretch_2d: str = "asinh",
+    normalise_2d: str | None = None,
     **read_kwargs,
 ) -> "go.Figure":
     """Open and interactively plot one or more 1-D spectra.
@@ -838,9 +846,8 @@ def plot_spectrum_interactive(
         mirror :func:`plot_2d_1d`).
     vmin_pct, vmax_pct : float
         Percentile clip for the 2-D colour scale (default ``5`` /
-        ``99.5``), ignoring exact zeros (msaexp padding).  Used as the
-        initial scale only when *contrast_control* is ``False``;
-        otherwise it is the ``pct`` button.
+        ``99.5``), ignoring exact zeros (msaexp padding).  Used only when
+        *contrast_control* is ``False``.
     y_crop : (float, float)
         Fractional crop ``(lo, hi)`` of the spatial axis on the 2-D
         panel (default ``(0.25, 0.75)`` keeps the middle 50 % of rows).
@@ -852,13 +859,30 @@ def plot_spectrum_interactive(
         (centre ``YTRACE + PROFCEN``; half-width = half the FWHM of the
         fitted profile).  Skipped if those keys are missing.
     contrast_control : bool
-        Add a colour bar and a vertical stack of contrast buttons to the
-        right of the 2-D panel (default ``True``).  Button ``kσ`` sets the
-        colour window to ``[sky - kσ/2, sky + kσ]``, where *sky* is the
-        median and σ the robust (MAD) noise of the 2-D image; smaller
-        ``k`` means higher contrast.  Starts at ``3σ``; the ``pct``
-        button gives the *vmin_pct* / *vmax_pct* clip.  With ``False``
-        the percentile clip is used and no controls are drawn.
+        Add a colour bar and a column of contrast buttons spanning the
+        height of the 2-D panel, to its right (default ``True``).  Button
+        ``kσ`` sets the colour window to ``[sky - σ, sky + kσ]`` (asinh)
+        or ``[sky - kσ/2, sky + kσ]`` (linear), where *sky* is the median
+        and σ the robust (MAD) noise of the 2-D image.  High contrast
+        (small ``k``) is at the top.  Starts at ``20σ`` (asinh) or ``3σ``
+        (linear).  With ``False`` the *vmin_pct* / *vmax_pct* clip is
+        used and no controls are drawn.
+    stretch_2d : {"asinh", "linear"}
+        Colour stretch for the 2-D panel (default ``"asinh"``).
+        ``"asinh"`` displays ``asinh((f - sky) / σ)`` (Lupton et al.
+        1999): linear within ~1σ of the sky, logarithmic above, so the
+        noise stays quiet and bright lines keep their structure instead
+        of all saturating.  The colour bar is then labelled in σ above
+        sky.  ``"linear"`` shows the flux as is.  asinh is already a
+        logarithmic stretch above a few σ, and unlike a plain log it
+        handles the negative nod residuals.
+    normalise_2d : {None, "column"}
+        ``"column"`` shows the 2-D image as per-pixel S/N,
+        ``SCI * sqrt(WHT)``, using msaexp's inverse-variance ``WHT``
+        image (``spec.wht_2d``).  A line in a noisy part of the grating
+        is then shown at its significance rather than its flux.  Padding
+        is left blank.  Warns and shows flux if there is no ``WHT``.
+        Default ``None``.
     **read_kwargs
         Forwarded to the file reader when a *source* item is a path.
 
@@ -870,6 +894,14 @@ def plot_spectrum_interactive(
     from plotly.subplots import make_subplots
     from .io import Spectrum, read_fits, read_npz, _ujy_to_flam
 
+    if stretch_2d not in ("asinh", "linear"):
+        raise ValueError(
+            f"stretch_2d must be 'asinh' or 'linear', got {stretch_2d!r}."
+        )
+    if normalise_2d not in (None, "column"):
+        raise ValueError(
+            f"normalise_2d must be None or 'column', got {normalise_2d!r}."
+        )
     y_scale = _validate_y_scale(y_scale)
 
     # Normalise sources / labels to parallel lists.
@@ -925,8 +957,8 @@ def plot_spectrum_interactive(
         fig = make_subplots(
             rows=2, cols=1,
             shared_xaxes=True,
-            row_heights=[0.26, 0.74],
-            vertical_spacing=0.02,
+            row_heights=[_FRAC_2D, 1.0 - _FRAC_2D],
+            vertical_spacing=_VSPACE_2D,
         )
         panel_kw = dict(row=2, col=1)
     else:
@@ -1103,6 +1135,23 @@ def plot_spectrum_interactive(
         finite_2d = np.isfinite(sci_crop) & (sci_crop != 0)
         if not np.any(finite_2d):
             finite_2d = np.isfinite(sci_crop)
+        if normalise_2d == "column":
+            # Per-pixel S/N = SCI * sqrt(WHT) (WHT = inverse variance), so a
+            # line in a noisy part of the grating is shown at its
+            # significance.  The noise is not estimated from the column
+            # itself: with ~25 rows along the slit, the line and its nod
+            # negatives would inflate it and cancel the line.
+            if spec0.wht_2d is None:
+                warnings.warn(
+                    "normalise_2d='column' needs the WHT (inverse-variance) "
+                    "image, which this spectrum lacks; showing flux instead.",
+                    stacklevel=2,
+                )
+            else:
+                wht = np.asarray(spec0.wht_2d, dtype=float)[y_lo_pix:y_hi_pix, :]
+                good = finite_2d & np.isfinite(wht) & (wht > 0)
+                sci_crop = np.where(good, sci_crop * np.sqrt(np.where(good, wht, 0.0)), np.nan)
+                finite_2d = good
         if np.any(finite_2d):
             vmin, vmax = np.nanpercentile(
                 sci_crop[finite_2d], [vmin_pct, vmax_pct],
@@ -1110,35 +1159,60 @@ def plot_spectrum_interactive(
         else:
             vmin, vmax = 0.0, 1.0
 
-        # Contrast levels: window [sky - k*sigma/2, sky + k*sigma], sigma
-        # the robust (MAD) noise.  Asymmetric so the background sits light
-        # and positive emission stands out.  Small k = high contrast
-        # (faint lines visible); large k = bright structure unsaturated.
-        # "pct" keeps the vmin_pct / vmax_pct clip.
-        contrast_levels: dict[str, tuple[float, float]] = {}
-        contrast_default = "pct"
-        if contrast_control and np.any(finite_2d):
+        # Robust sky level and noise (MAD) of the real (non-padding) pixels.
+        sky = sigma = 0.0
+        if np.any(finite_2d):
             vals = sci_crop[finite_2d]
             sky = float(np.median(vals))
             sigma = 1.4826 * float(np.median(np.abs(vals - sky)))
-            if sigma > 0:
-                for k in (1.5, 2, 3, 4, 6, 10, 20):
-                    contrast_levels[f"{k:g}σ"] = (
-                        sky - 0.5 * k * sigma, sky + k * sigma,
-                    )
-                contrast_default = "3σ"
-            contrast_levels["pct"] = (float(vmin), float(vmax))
+        use_asinh = stretch_2d == "asinh" and sigma > 0
+
+        def _stretch(f):
+            """Map flux to display units: asinh of (f - sky)/sigma, or f."""
+            f = np.asarray(f, dtype=float)
+            return np.arcsinh((f - sky) / sigma) if use_asinh else f
+
+        z_show = _stretch(sci_crop)
+        vmin, vmax = (float(v) for v in _stretch([vmin, vmax]))
+
+        # Contrast levels: window [sky - floor, sky + k*sigma].  The
+        # floor is k*sigma/2 for linear, and a fixed 1 sigma for asinh (whose
+        # log wing would otherwise lift the sky to mid-colour).  Small k =
+        # high contrast (faint features); large k = bright features
+        # unsaturated.  Ordered high -> low contrast, top -> bottom.
+        contrast_levels: dict[str, tuple[float, float]] = {}
+        if contrast_control and sigma > 0:
+            ks = (3, 10, 20, 50, 100) if use_asinh else (1.5, 3, 5, 10, 20)
+            for k in ks:
+                floor = sigma if use_asinh else 0.5 * k * sigma
+                lo, hi = _stretch([sky - floor, sky + k * sigma])
+                contrast_levels[f"{k:g}σ"] = (float(lo), float(hi))
+            contrast_default = "20σ" if use_asinh else "3σ"
             vmin, vmax = contrast_levels[contrast_default]
 
-        # Colour bar sits beside the 2-D panel only (top 26 % of the plot area).
+        # Colour bar spans the 2-D panel only.  Under asinh its ticks are
+        # labelled in sigma above sky (S/N for a column-normalised image).
+        if normalise_2d == "column":
+            cb_title = "S/N"
+        elif use_asinh:
+            cb_title = "σ above sky"
+        else:
+            cb_title = "flux"
         colorbar = dict(
             x=1.01, xanchor="left",
-            y=1.0, yanchor="top", len=0.26, thickness=12,
-            title=dict(text="flux", side="right"),
+            y=1.0, yanchor="top", len=(1.0 - _VSPACE_2D) * _FRAC_2D,
+            thickness=12,
+            title=dict(text=cb_title, side="right"),
         )
+        if use_asinh:
+            ticks_sigma = [-10, -3, 0, 3, 10, 30, 100, 300]
+            colorbar.update(
+                tickvals=list(np.arcsinh(ticks_sigma)),
+                ticktext=[f"{t:g}" for t in ticks_sigma],
+            )
         fig.add_trace(
             go.Heatmap(
-                x=wave_2d, y=y_pix, z=sci_crop,
+                x=wave_2d, y=y_pix, z=z_show,
                 colorscale=cmap_2d, zmin=vmin, zmax=vmax,
                 showscale=contrast_control, colorbar=colorbar,
                 hoverinfo="skip",
@@ -1176,7 +1250,7 @@ def plot_spectrum_interactive(
             dragmode="zoom",
             legend=legend,
             width=1000,
-            height=620,
+            height=700,
         )
         fig.update_xaxes(exponentformat="none")
         # Bottom (1-D) panel labels + range.
@@ -1211,7 +1285,7 @@ def plot_spectrum_interactive(
                     showactive=True,
                     x=1.12, xanchor="left", y=1.0, yanchor="top",
                     pad=dict(t=0, r=0),
-                    font=dict(size=10),
+                    font=dict(size=9),
                 )],
                 margin=dict(r=140),
             )

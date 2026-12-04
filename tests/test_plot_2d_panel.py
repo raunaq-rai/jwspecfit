@@ -1,0 +1,166 @@
+"""Tests for the 2-D panel of ``plot_spectrum_interactive``.
+
+Covers the extraction-aperture metadata read from msaexp headers, the
+aperture lines, the asinh stretch and the contrast buttons.
+"""
+
+import numpy as np
+import pytest
+from astropy.io import fits
+from astropy.table import Table
+
+from jwspecfit.io import read_fits
+from jwspecfit.plotting import plot_spectrum_interactive
+
+NY, NPIX, YTRACE, PROFCEN = 51, 300, 25.0, 0.4
+SIG_PROF = 1.0  # Gaussian profile sigma [pix] -> FWHM 2.3548
+
+
+def _write_msaexp_like(path, with_prof1d=True, line_amp=0.0, with_wht=True):
+    """Write a minimal msaexp-style ``.spec.fits`` file.
+
+    The noise is 10x higher in the right half of the image, and ``WHT``
+    holds the matching inverse variance.
+    """
+    rng = np.random.default_rng(1)
+    wave = np.linspace(3.0, 5.0, NPIX)
+    flux = np.ones(NPIX)
+    spec = Table({"wave": wave, "flux": flux, "err": 0.1 * flux})
+    hdr = fits.Header()
+    hdr["YTRACE"] = YTRACE
+    hdr["PROFCEN"] = PROFCEN
+    hdr["APER_Y0"] = 20
+    hdr["APER_DY"] = 3
+    spec_hdu = fits.BinTableHDU(spec, header=hdr, name="SPEC1D")
+
+    noise = np.where(np.arange(NPIX) < NPIX // 2, 1.0, 10.0)
+    sci = rng.normal(0.0, 1.0, (NY, NPIX)) * noise
+    sci[:, :20] = 0.0  # msaexp-style padding
+    sci[int(YTRACE), NPIX // 4] += line_amp
+    hdus = [fits.PrimaryHDU(), spec_hdu, fits.ImageHDU(sci, name="SCI")]
+    if with_wht:
+        wht = np.broadcast_to(1.0 / noise**2, (NY, NPIX)).copy()
+        hdus.append(fits.ImageHDU(wht, name="WHT"))
+
+    if with_prof1d:
+        pix = np.arange(NY) - YTRACE
+        pfit = np.exp(-0.5 * (pix / SIG_PROF) ** 2)
+        pfit[np.abs(pix) > 4] -= 0.2  # negative nod wings
+        prof = Table({"pix": pix, "profile": pfit, "pfit": pfit})
+        hdus.append(fits.BinTableHDU(prof, name="PROF1D"))
+    fits.HDUList(hdus).writeto(path)
+    return path
+
+
+def _heatmap(fig):
+    return next(t for t in fig.data if t.type == "heatmap")
+
+
+def test_aperture_from_fitted_profile(tmp_path):
+    spec = read_fits(_write_msaexp_like(tmp_path / "a.spec.fits"))
+    assert spec.meta["extract_y0"] == pytest.approx(YTRACE + PROFCEN)
+    # Half-width = FWHM/2 of the fitted profile, unaffected by the wings.
+    assert spec.meta["extract_hw"] == pytest.approx(np.sqrt(2 * np.log(2)) * SIG_PROF, rel=1e-6)
+
+
+def test_aperture_falls_back_to_fixed_box(tmp_path):
+    spec = read_fits(
+        _write_msaexp_like(tmp_path / "b.spec.fits", with_prof1d=False),
+    )
+    assert spec.meta["extract_y0"] == 20.0
+    assert spec.meta["extract_hw"] == 3.0
+
+
+def test_aperture_lines_drawn_and_optional(tmp_path):
+    spec = read_fits(_write_msaexp_like(tmp_path / "c.spec.fits"))
+
+    def ap_lines(fig):
+        return sorted(
+            sh.y0 for sh in fig.layout.shapes
+            if sh.line.color == "orange" and sh.y0 == sh.y1
+        )
+
+    y0, hw = spec.meta["extract_y0"], spec.meta["extract_hw"]
+    assert ap_lines(plot_spectrum_interactive(spec, lines=False)) == (
+        pytest.approx([y0 - hw, y0 + hw])
+    )
+    assert ap_lines(
+        plot_spectrum_interactive(spec, lines=False, show_aperture=False),
+    ) == []
+
+
+def test_asinh_stretch_and_contrast_buttons(tmp_path):
+    spec = read_fits(
+        _write_msaexp_like(tmp_path / "d.spec.fits", line_amp=500.0),
+    )
+    fig = plot_spectrum_interactive(spec, lines=False)
+    hm = _heatmap(fig)
+    # Bright line is shown as asinh((f - sky) / sigma), sigma = MAD noise
+    # of the real pixels in the displayed (cropped) rows.
+    crop = spec.sci_2d[13:38]
+    vals = crop[crop != 0]
+    sky = np.median(vals)
+    sigma = 1.4826 * np.median(np.abs(vals - sky))
+    peak = spec.sci_2d[int(YTRACE), NPIX // 4]
+    assert np.nanmax(hm.z) == pytest.approx(np.arcsinh((peak - sky) / sigma))
+
+    (menu,) = fig.layout.updatemenus
+    labels = [b.label for b in menu.buttons]
+    assert labels[menu.active] == "20σ"
+    # Every button moves zmin AND zmax: a real contrast change.
+    for b in menu.buttons:
+        assert set(b.args[0]) == {"zmin", "zmax"}
+    # High contrast (narrow window) at the top, low at the bottom.
+    zmax = [b.args[0]["zmax"][0] for b in menu.buttons]
+    assert zmax == sorted(zmax)
+
+
+def test_linear_stretch_and_no_controls(tmp_path):
+    spec = read_fits(_write_msaexp_like(tmp_path / "e.spec.fits"))
+    fig = plot_spectrum_interactive(
+        spec, lines=False, stretch_2d="linear", contrast_control=False,
+    )
+    hm = _heatmap(fig)
+    assert not fig.layout.updatemenus
+    assert hm.showscale is False
+    # Percentiles ignore the zero padding.
+    finite = np.asarray(hm.z)[:, 20:].ravel()
+    assert hm.zmin == pytest.approx(np.percentile(finite, 5), rel=1e-6)
+
+
+def test_invalid_stretch_raises(tmp_path):
+    spec = read_fits(_write_msaexp_like(tmp_path / "f.spec.fits"))
+    with pytest.raises(ValueError, match="stretch_2d"):
+        plot_spectrum_interactive(spec, stretch_2d="log")
+
+
+def _half_spread(z):
+    """Robust spread of the left and right (10x noisier) halves."""
+    z = np.asarray(z, dtype=float)
+    left, right = z[:, 20:NPIX // 2], z[:, NPIX // 2:]
+    return [np.nanmedian(np.abs(h - np.nanmedian(h))) for h in (left, right)]
+
+
+def test_column_normalisation_gives_uniform_snr(tmp_path):
+    spec = read_fits(_write_msaexp_like(tmp_path / "h.spec.fits"))
+    assert spec.wht_2d is not None
+    kw = dict(lines=False, stretch_2d="linear", contrast_control=False)
+    flux_l, flux_r = _half_spread(_heatmap(plot_spectrum_interactive(spec, **kw)).z)
+    assert flux_r / flux_l == pytest.approx(10.0, rel=0.15)
+    hm = _heatmap(plot_spectrum_interactive(spec, normalise_2d="column", **kw))
+    snr_l, snr_r = _half_spread(hm.z)
+    assert snr_r / snr_l == pytest.approx(1.0, rel=0.15)
+    assert np.all(np.isnan(np.asarray(hm.z, dtype=float)[:, :20]))  # padding blank
+
+
+def test_column_normalisation_without_wht_warns(tmp_path):
+    spec = read_fits(_write_msaexp_like(tmp_path / "i.spec.fits", with_wht=False))
+    assert spec.wht_2d is None
+    with pytest.warns(UserWarning, match="WHT"):
+        plot_spectrum_interactive(spec, lines=False, normalise_2d="column")
+
+
+def test_invalid_normalisation_raises(tmp_path):
+    spec = read_fits(_write_msaexp_like(tmp_path / "j.spec.fits"))
+    with pytest.raises(ValueError, match="normalise_2d"):
+        plot_spectrum_interactive(spec, normalise_2d="row")

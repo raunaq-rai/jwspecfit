@@ -54,6 +54,7 @@ class Spectrum:
     R: float | None = None
     meta: dict[str, Any] = field(default_factory=dict)
     sci_2d: np.ndarray | None = None
+    wht_2d: np.ndarray | None = None
 
     # --- Derived properties ---------------------------------------------------
 
@@ -106,6 +107,7 @@ class Spectrum:
             R=self.R,
             meta=dict(self.meta),
             sci_2d=None if self.sci_2d is None else self.sci_2d.copy(),
+            wht_2d=None if self.wht_2d is None else self.wht_2d.copy(),
         )
 
 
@@ -399,6 +401,12 @@ def read_fits(
                     sci_2d = np.asarray(cand, dtype=float)
             except Exception:  # pragma: no cover — never block the 1-D read
                 sci_2d = None
+        # msaexp's inverse-variance image, used for a per-column S/N view.
+        wht_2d: np.ndarray | None = None
+        if sci_2d is not None and "WHT" in ext_names:
+            cand = hdul["WHT"].data
+            if cand is not None and cand.shape == sci_2d.shape:
+                wht_2d = np.asarray(cand, dtype=float)
         if sci_2d is not None:
             aperture = _read_extraction_aperture(hdul)
             if aperture is not None:
@@ -422,6 +430,7 @@ def read_fits(
         R=R,
         meta=meta,
         sci_2d=sci_2d,
+        wht_2d=wht_2d,
     )
 
 
@@ -460,20 +469,19 @@ def _read_extraction_aperture(hdul) -> tuple[float, float] | None:
         except (KeyError, TypeError):
             pix = pfit = None
         if pfit is not None and np.any(np.isfinite(pfit)):
-            # Measure the FWHM on a fine grid: walk out from the peak
-            # to the first half-maximum crossing on each side (msaexp's
-            # nod-subtracted profile has negative wings further out).
-            fine = np.linspace(pix.min(), pix.max(), 20 * len(pix))
-            prof = np.interp(fine, pix, np.nan_to_num(pfit))
-            ipk = int(np.argmax(prof))
-            half = 0.5 * prof[ipk]
-            if half > 0:
-                below = prof < half
-                left = np.nonzero(below[:ipk])[0]
-                right = np.nonzero(below[ipk:])[0]
-                if left.size and right.size:
-                    fwhm = fine[ipk + right[0]] - fine[left[-1]]
-                    return y0, 0.5 * float(fwhm)
+            # Gaussian width from a parabola in ln(pfit) through the peak
+            # and its two neighbours: exact for a Gaussian, whereas linear
+            # interpolation of a ~1 px-sampled profile overestimates the
+            # FWHM by ~6 %.  Only the core is used, so msaexp's negative
+            # nod wings do not matter.
+            ipk = int(np.nanargmax(pfit))
+            if 0 < ipk < len(pfit) - 1:
+                core = pfit[ipk - 1:ipk + 2]
+                if np.all(np.isfinite(core)) and np.all(core > 0):
+                    c = np.polyfit(pix[ipk - 1:ipk + 2], np.log(core), 2)[0]
+                    if c < 0:
+                        fwhm = 2.0 * np.sqrt(2.0 * np.log(2.0)) * np.sqrt(-0.5 / c)
+                        return y0, 0.5 * float(fwhm)
 
     if "APER_Y0" in hdr and "APER_DY" in hdr:
         return float(hdr["APER_Y0"]), float(hdr["APER_DY"])
