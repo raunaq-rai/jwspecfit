@@ -100,8 +100,8 @@ def test_asinh_stretch_and_contrast_buttons(tmp_path):
     )
     hm = _heatmap(fig)
     # Bright line is shown as asinh((f - sky) / sigma), sigma = MAD noise
-    # of the real pixels in the displayed (cropped) rows.
-    crop = spec.sci_2d[13:38]
+    # of the real pixels in the displayed rows.
+    crop = spec.sci_2d[np.asarray(hm.y)]
     vals = crop[crop != 0]
     sky = np.median(vals)
     sigma = 1.4826 * np.median(np.abs(vals - sky))
@@ -181,8 +181,9 @@ def test_continuum_subtraction_keeps_lines_and_drops_trace(tmp_path):
         lines=False, contrast_control=False, stretch_2d="linear",
         normalise_2d=None,
     )
-    row = int(YTRACE) - 13  # crop starts at row 13
-    plain = np.asarray(_heatmap(plot_spectrum_interactive(spec, **kw)).z)
+    plain_hm = _heatmap(plot_spectrum_interactive(spec, **kw))
+    row = list(plain_hm.y).index(int(YTRACE))
+    plain = np.asarray(plain_hm.z)
     sub = np.asarray(_heatmap(
         plot_spectrum_interactive(spec, continuum_window_2d=21, **kw),
     ).z)
@@ -220,7 +221,7 @@ def test_default_linear_window_keeps_continuum_below_lines(tmp_path):
     (slider,) = fig.layout.sliders
     assert [st.label for st in slider.steps][slider.active] == "7σ"
     lo, hi = hm.zmin, hm.zmax
-    row = int(YTRACE) - 13
+    row = list(hm.y).index(int(YTRACE))
     cont = np.nanmedian(np.asarray(hm.z)[row, 40:NPIX // 2 - 10])
     line = np.asarray(hm.z)[row, NPIX // 4]
     assert 0.2 < (cont - lo) / (hi - lo) < 0.8  # continuum visible
@@ -242,3 +243,22 @@ def test_default_uses_snr_only_when_wht_present(tmp_path):
         auto = _heatmap(plot_spectrum_interactive(no_wht, **kw)).z
     flux = _heatmap(plot_spectrum_interactive(no_wht, normalise_2d=None, **kw)).z
     np.testing.assert_array_equal(np.asarray(auto), np.asarray(flux))
+
+
+def test_panel_shows_the_whole_slit_around_the_trace(tmp_path):
+    """Rows away from the trace stay visible, for spotting contamination.
+
+    The old default cropped to the middle 50 % of rows, hiding a
+    neighbour's trace ~15 rows off; only empty padding rows are trimmed.
+    """
+    path = _write_msaexp_like(tmp_path / "w.spec.fits")
+    with fits.open(path, mode="update") as hdul:
+        hdul["SCI"].data[:3] = 0.0  # msaexp padding rows at the bottom
+    spec = read_fits(path)
+    rows = np.asarray(_heatmap(plot_spectrum_interactive(spec, lines=False)).y)
+    assert rows[0] == 3 and rows[-1] == NY - 1
+    old = np.asarray(_heatmap(
+        plot_spectrum_interactive(spec, lines=False, y_crop=(0.25, 0.75)),
+    ).y)
+    assert (rows[0], rows[-1]) != (old[0], old[-1])
+    assert old[-1] < YTRACE + 15 < rows[-1]

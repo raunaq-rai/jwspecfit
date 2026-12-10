@@ -732,6 +732,24 @@ def _draw_emission_line_markers(
         fig.update_layout(margin=dict(t=desired_t))
 
 
+def _crop_rows_2d(
+    sci: np.ndarray, y_crop: tuple[float, float] | None,
+) -> tuple[int, int]:
+    """Spatial rows ``[lo, hi)`` shown on a 2-D panel.
+
+    ``None`` keeps every row that holds data, trimming only the empty
+    (all-zero / NaN) padding rows msaexp adds, so the rows around the
+    extraction trace stay visible for checking contamination from
+    neighbouring sources.  A ``(lo, hi)`` tuple is a fractional crop.
+    """
+    ny = sci.shape[0]
+    if y_crop is not None:
+        lo = int(round(ny * y_crop[0]))
+        return lo, max(lo + 1, int(round(ny * y_crop[1])))
+    rows = np.flatnonzero(np.any(np.isfinite(sci) & (sci != 0), axis=1))
+    return (int(rows[0]), int(rows[-1]) + 1) if rows.size else (0, ny)
+
+
 # 2-D panel share of the plot height, and the gap between the panels.
 _FRAC_2D = 0.26
 _VSPACE_2D = 0.02
@@ -756,7 +774,7 @@ def plot_spectrum_interactive(
     cmap_2d: str = "Blues",
     vmin_pct: float = 5.0,
     vmax_pct: float = 99.5,
-    y_crop: tuple[float, float] = (0.25, 0.75),
+    y_crop: tuple[float, float] | None = None,
     show_aperture: bool = True,
     contrast_control: bool = True,
     stretch_2d: str = "linear",
@@ -849,9 +867,12 @@ def plot_spectrum_interactive(
         Percentile clip for the 2-D colour scale (default ``5`` /
         ``99.5``), ignoring exact zeros (msaexp padding).  Used only when
         *contrast_control* is ``False``.
-    y_crop : (float, float)
+    y_crop : (float, float) or None
         Fractional crop ``(lo, hi)`` of the spatial axis on the 2-D
-        panel (default ``(0.25, 0.75)`` keeps the middle 50 % of rows).
+        panel.  ``None`` (default) shows every row of the slit that holds
+        data, so the rows around the extraction trace are visible for
+        checking contamination from neighbouring sources;
+        ``(0.25, 0.75)`` gives the old middle-50 % crop.
     show_aperture : bool
         Mark the 1-D extraction region on the 2-D panel with two dashed
         lines at ``y0 ± half_width`` (default ``True``).  For msaexp's
@@ -1145,9 +1166,7 @@ def plot_spectrum_interactive(
             wave_2d = spec0.wave_A / zp1_0
         else:
             wave_2d = spec0.wave_um / zp1_0
-        ny = sci.shape[0]
-        y_lo_pix = int(round(ny * y_crop[0]))
-        y_hi_pix = max(y_lo_pix + 1, int(round(ny * y_crop[1])))
+        y_lo_pix, y_hi_pix = _crop_rows_2d(sci, y_crop)
         sci_crop = sci[y_lo_pix:y_hi_pix, :]
         y_pix = np.arange(y_lo_pix, y_hi_pix)
         # Exact zeros are msaexp padding / masked pixels (often >30 % of
@@ -1436,7 +1455,7 @@ def plot_fit_interactive(
     cmap_2d: str = "Blues",
     vmin_pct: float = 5.0,
     vmax_pct: float = 99.5,
-    y_crop: tuple[float, float] = (0.25, 0.75),
+    y_crop: tuple[float, float] | None = None,
 ) -> "go.Figure":
     """Interactive plotly plot of a spectral fit with zoom and hover.
 
@@ -1503,9 +1522,10 @@ def plot_fit_interactive(
     vmin_pct, vmax_pct : float
         Percentile clip for the 2-D colour scale (default ``5`` /
         ``99.5``).
-    y_crop : (float, float)
+    y_crop : (float, float) or None
         Fractional crop ``(lo, hi)`` of the spatial axis on the 2-D
-        panel (default ``(0.25, 0.75)``).
+        panel.  ``None`` (default) shows every slit row that holds data,
+        so contamination next to the trace is visible.
 
     Returns
     -------
@@ -1889,9 +1909,7 @@ def plot_fit_interactive(
             wave_2d = spec.wave_A / zp1
         else:
             wave_2d = spec.wave_um / zp1
-        ny = sci.shape[0]
-        y_lo_pix = int(round(ny * y_crop[0]))
-        y_hi_pix = max(y_lo_pix + 1, int(round(ny * y_crop[1])))
+        y_lo_pix, y_hi_pix = _crop_rows_2d(sci, y_crop)
         sci_crop = sci[y_lo_pix:y_hi_pix, :]
         y_pix = np.arange(y_lo_pix, y_hi_pix)
         finite = np.isfinite(sci_crop)
@@ -2102,7 +2120,7 @@ def plot_2d_1d(
     cmap: str = "Blues",
     vmin_pct: float = 5.0,
     vmax_pct: float = 99.5,
-    y_crop: tuple[float, float] = (0.25, 0.75),
+    y_crop: tuple[float, float] | None = None,
     xlim: tuple[float, float] | None = None,
     ylim: tuple[float, float] | None = None,
     y_scale: str = "linear",
@@ -2147,7 +2165,7 @@ def plot_2d_1d(
         Percentile clip for the 2D colour scale.
     y_crop
         ``(y_lo_frac, y_hi_frac)`` fractional crop of the 2D vertical
-        extent (default keeps the middle 50 % rows).
+        extent.  ``None`` (default) shows every slit row that holds data.
     xlim, ylim
         Optional axis limits.  ``xlim`` applies to both panels.
     y_scale
@@ -2238,7 +2256,7 @@ def plot_2d_1d(
         wave_edges, y_edges, sci2d,
         shading="auto", cmap=cmap, vmin=vmin, vmax=vmax,
     )
-    ax2d.set_ylim(ny * y_crop[0], ny * y_crop[1])
+    ax2d.set_ylim(*_crop_rows_2d(sci2d, y_crop))
     ax2d.tick_params(labelbottom=False, labelleft=False)
     ax2d.set_ylabel("Spatial pix", fontsize=9)
     if title is not None:

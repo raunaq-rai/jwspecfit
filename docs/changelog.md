@@ -6,6 +6,16 @@ history on GitHub is the authoritative source.
 
 ## Unreleased
 
+### The 2-D panel shows the whole slit
+
+- `plot_spectrum_interactive`, `plot_fit_interactive` and the matplotlib
+  2-D plot now default to `y_crop=None`: every slit row that holds data
+  is shown, trimming only msaexp's empty padding rows. The old default,
+  `(0.25, 0.75)`, kept the middle 50 % of rows (±12 rows about the trace
+  on PRISM), which could hide a neighbouring source's trace and so the
+  contamination the panel is meant to reveal. Pass `y_crop=(0.25, 0.75)`
+  for the old view.
+
 ### Broad components are now selected line by line
 
 - `fit_with_broad`, `jwspecfit.fit_lines`, `jwspecmcmc.fit_lines` and
