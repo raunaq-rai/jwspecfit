@@ -6,6 +6,14 @@ history on GitHub is the authoritative source.
 
 ## Unreleased
 
+### Balmer ratios can be iterated at the O²⁺-zone conditions
+
+- `compute_abundances(balmer_Te_ne=...)` now also takes `"hplus"` (the
+  same as `True`: O⁺/O²⁺-weighted H⁺-zone T_e and n_e) or `"Opp"`
+  (T_high and n_e(O²⁺) alone). `"Opp"` avoids the T_low scaling relation
+  and suits nebulae where O²⁺ dominates the H⁺ emission. Other values
+  raise `ValueError`.
+
 ### The 2-D panel shows the whole slit
 
 - `plot_spectrum_interactive`, `plot_fit_interactive` and the matplotlib
