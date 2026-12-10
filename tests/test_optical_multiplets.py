@@ -506,3 +506,16 @@ def test_explicit_list_expands_only_named_multiplets():
     assert set(add_multiplet_lines(["HBETA"], ["NIII"], Z, 1.8, 2.0)) == {
         "HBETA", *NIII.members}
     assert add_multiplet_lines(["HBETA"], ["NIII"], Z, 1.8, 2.0, only_listed=True) == ["HBETA"]
+
+
+@pytest.mark.parametrize("z", [0.0, 6.0])
+def test_rest_frame_spectrum_keeps_every_member(z):
+    """Regression: a fixed 0.015 um edge margin (150 A at z = 0) dropped
+    NIII_4635 and CIII_4653 from a 4485-4802 A rest-frame stack."""
+    spec = make_spectrum({**inject_multiplet(NIII, TOTAL), **inject_multiplet(CIII, 0.5 * TOTAL)},
+                         R=2700.0, z=z, pad_A=150.0 * (1 + z))
+    res = fit_lines(spec, z=z, R=2700.0, lines=["NIII_4642", "CIII_4650"], n_boot=0,
+                    optical_multiplets=["NIII", "CIII"], _label="t")
+    assert set(res.line_names) == {*NIII.members, *CIII.members}
+    assert res.multiplets["NIII"].flux / TOTAL == pytest.approx(1.0, abs=0.02)
+    assert res.multiplets["CIII"].flux / TOTAL == pytest.approx(0.5, abs=0.02)

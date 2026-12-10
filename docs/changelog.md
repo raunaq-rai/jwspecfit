@@ -29,6 +29,9 @@ history on GitHub is the authoritative source.
   `HeII_5413`, `CIII_5698` and the O II V1 members `OII_4640`–`OII_4698`.
   `plot_fit` and `plot_fit_interactive` label members by ion and air
   wavelength ("N III 4634").
+- Members are added wherever the spectrum covers them. An earlier version
+  used a fixed 0.015 µm edge margin, which is 150 Å at z = 0, and dropped
+  NIII_4635 and CIII_4653 from rest-frame stacks.
 
 ## 1.2.3 — 2026-12-10
 

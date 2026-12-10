@@ -283,18 +283,23 @@ def add_multiplet_lines(
         Expand only multiplets with a member already in *line_names* (an
         explicit ``lines=`` list); otherwise every observable one.
     """
-    from .lines import observable_lines
+    # Plain coverage, not observable_lines(): its edge margin is fixed in
+    # microns (150 A rest-frame at z = 0), which dropped members of a
+    # multiplet sitting well inside a rest-frame spectrum.  Lines too close
+    # to an edge or in a gap are removed by fit_lines' pixel-coverage filter,
+    # and drop_orphans() then removes members whose anchor went.
+    def covered(n: str) -> bool:
+        return wave_min_um <= REST_LINES_A[n] * (1.0 + z) * 1e-4 <= wave_max_um
 
     out = list(line_names)
     for k in keys:
         m = ALL_MULTIPLETS[k]
         if only_listed and not any(n in out for n in m.members):
             continue
-        if not observable_lines([m.anchor], z, wave_min_um, wave_max_um):
+        if not covered(m.anchor):
             continue
         out = [n for n in out if n not in m.replaces]
-        new = [n for n in observable_lines(m.members, z, wave_min_um, wave_max_um)
-               if n not in out]
+        new = [n for n in m.members if covered(n) and n not in out]
         if not new:
             continue
         if m.anchor in out:
