@@ -93,8 +93,13 @@ class BroadFitResult:
         The selected best-fit result.
     selected_model : str
         Model name: ``"narrow"``, ``"broad1"``, ``"broad2"``, or ``"both"``.
+        In per-line mode, the variant shared by every Balmer line that
+        took a broad, or ``"mixed"``; see ``balmer_selected``.
     bic_narrow : float
         Median BIC for narrow-only model (from bootstrap when used).
+        In per-line mode this is the narrow-only BIC on all pixels, the
+        grouped broad BICs are NaN, and the per-line BICs are in
+        ``bic_balmer_lines``.
     bic_broad1 : float
         Median BIC for narrow + BROAD1 model (NaN if not attempted).
     bic_broad2 : float
@@ -106,6 +111,17 @@ class BroadFitResult:
     bic_bootstrap : dict[str, np.ndarray]
         Full BIC distributions from bootstrap iterations.  Empty if
         bootstrap BIC was not run.
+    broad_selection : str
+        ``"per_line"`` or ``"grouped"``, as passed to :func:`fit_with_broad`.
+    balmer_selected : dict[str, str]
+        Variant chosen for each Balmer line tested (``"narrow"`` if none).
+    bic_balmer_lines : dict[str, dict[str, float]]
+        Per-line mode: ``{line: {variant: BIC}}``, scored on that line's
+        window.
+    hei_selected_lines : dict[str, str]
+        Variant chosen for each He I line tested (``"off"`` if none).
+    bic_hei_lines : dict[str, dict[str, float]]
+        Per-line mode: ``{line: {variant: BIC}}`` for He I.
     """
 
     best_fit: FitResult
@@ -131,6 +147,21 @@ class BroadFitResult:
     bic_hei_broad2: float = float("nan")
     bic_hei_both: float = float("nan")
     bic_hei_bootstrap: dict[str, np.ndarray] = field(default_factory=dict)
+    # --- Per-line selection (``broad_selection="per_line"``) ---
+    # ``balmer_selected`` / ``hei_selected_lines`` map every tested line
+    # to its variant ("narrow" / "off" when rejected) in both modes; the
+    # per-line BICs are filled in per-line mode only.
+    broad_selection: str = "grouped"
+    balmer_selected: dict[str, str] = field(default_factory=dict)
+    bic_balmer_lines: dict[str, dict[str, float]] = field(default_factory=dict)
+    bic_balmer_lines_bootstrap: dict[str, dict[str, np.ndarray]] = field(
+        default_factory=dict
+    )
+    hei_selected_lines: dict[str, str] = field(default_factory=dict)
+    bic_hei_lines: dict[str, dict[str, float]] = field(default_factory=dict)
+    bic_hei_lines_bootstrap: dict[str, dict[str, np.ndarray]] = field(
+        default_factory=dict
+    )
 
     @property
     def oiii_broad_selected(self) -> bool:
@@ -586,12 +617,211 @@ def _bic_bootstrap_single(
     return results
 
 
+def _masked_bic(
+    fit: FitResult, spec: Spectrum, mask: np.ndarray, err_scale: float = 1.0,
+) -> float:
+    """BIC of *fit* scored on the pixels in *mask* only."""
+    flam_err = err_scale * _ujy_to_flam(spec.err_ujy, spec.wave_um)
+    flam_data = _ujy_to_flam(spec.flux_ujy - fit.continuum, spec.wave_um)
+    flam_model = _ujy_to_flam(fit.model_flux, spec.wave_um)
+    n_free = (
+        int(np.sum(fit.constraints.free_mask()))
+        if fit.constraints is not None
+        else len(fit.params)
+    )
+    return _compute_bic(
+        flam_data - flam_model, flam_err, spec.mask_valid() & mask, n_free,
+    )
+
+
+def _score_models_on_noise(
+    noise: np.ndarray,
+    spec: Spectrum,
+    z: float,
+    narrow_lines: list[str],
+    grating: str | None,
+    R: float | Callable | None,
+    continuum: np.ndarray,
+    deg: int,
+    narrow_fit: FitResult,
+    models: dict[str, dict],
+    mask: np.ndarray,
+    fit_kw: dict,
+) -> dict[str, float]:
+    """One bootstrap draw of a per-line BIC stage.
+
+    Every model in *models* (``{name: _fit_model_variant kwargs}``) is
+    fitted to the same perturbed spectrum and scored on *mask* with the
+    sqrt(2)-larger error the perturbed data carry.  Module-level for
+    joblib pickling.
+    """
+    perturbed = spec.copy()
+    perturbed.flux_ujy = spec.flux_ujy + noise * spec.err_ujy
+    out: dict[str, float] = {}
+    for name, model in models.items():
+        try:
+            fit_v, _ = _fit_model_variant(
+                perturbed, z, narrow_lines, grating, R, continuum, deg,
+                n_boot=0, narrow_fit=narrow_fit, n_jobs=1, **model, **fit_kw,
+            )
+        except (ValueError, RuntimeError):
+            out[name] = np.nan
+            continue
+        out[name] = _masked_bic(fit_v, perturbed, mask, _SQRT2)
+    return out
+
+
+def _run_bic_stage(
+    spec: Spectrum,
+    z: float,
+    narrow_lines: list[str],
+    grating: str | None,
+    R: float | Callable | None,
+    continuum: np.ndarray,
+    deg: int,
+    narrow_fit: FitResult,
+    models: dict[str, dict],
+    mask: np.ndarray,
+    ref: str,
+    *,
+    n_boot_bic: int,
+    n_jobs: int,
+    rng: np.random.Generator,
+    bic_delta: float,
+    fit_kw: dict,
+    desc: str,
+) -> tuple[str, dict[str, float], dict[str, np.ndarray], dict[str, FitResult]]:
+    """Fit and BIC-score a set of models on one line's window.
+
+    The models differ only in the component under test; everything else
+    is held at the configuration already selected.  With
+    ``n_boot_bic > 0`` the decision uses the paired bootstrap BIC
+    difference, as in the grouped stages; otherwise the real-data BIC on
+    *mask*.
+
+    Returns
+    -------
+    tuple
+        ``(selected model, {model: BIC}, {model: bootstrap BICs},
+        {model: real-data FitResult})``.  Models whose real-data fit
+        fails are dropped.
+    """
+    fits: dict[str, FitResult] = {}
+    bic: dict[str, float] = {}
+    for name, model in models.items():
+        try:
+            fit_v, _ = _fit_model_variant(
+                spec, z, narrow_lines, grating, R, continuum, deg,
+                n_boot=0, narrow_fit=narrow_fit, n_jobs=n_jobs,
+                **model, **fit_kw,
+            )
+        except (ValueError, RuntimeError):
+            bic[name] = np.nan
+            continue
+        fits[name] = fit_v
+        bic[name] = _masked_bic(fit_v, spec, mask)
+
+    boot: dict[str, np.ndarray] = {}
+    if n_boot_bic > 0:
+        from joblib import Parallel, delayed
+        from tqdm import tqdm
+
+        noise = rng.standard_normal((n_boot_bic, len(spec.wave_um)))
+        records = Parallel(n_jobs=n_jobs, return_as="generator")(
+            delayed(_score_models_on_noise)(
+                noise[i], spec, z, narrow_lines, grating, R, continuum, deg,
+                narrow_fit, models, mask, fit_kw,
+            )
+            for i in range(n_boot_bic)
+        )
+        records = list(tqdm(records, total=n_boot_bic, desc=desc))
+        for name in models:
+            boot[name] = np.array([rec.get(name, np.nan) for rec in records])
+            if np.any(np.isfinite(boot[name])):
+                bic[name] = float(np.nanmedian(boot[name]))
+
+    if ref not in fits:
+        return ref, bic, boot, fits
+    selected, delta = _select_by_bic(
+        {k: v for k, v in bic.items() if k in fits}, ref, bic_delta,
+        boot=boot or None,
+    )
+    logger.info(
+        "%s (%s): %s -> %s (dBIC=%.1f)",
+        desc, "median" if n_boot_bic > 0 else "single-point",
+        ", ".join(f"{k}={v:.1f}" for k, v in bic.items()), selected, delta,
+    )
+    return selected, bic, boot, fits
+
+
+def _summarise_selection(selected: dict[str, str], none: str) -> str:
+    """One label for a per-line selection.
+
+    *none* if no line took a broad, the variant if every line that took
+    one took the same, else ``"mixed"``.  Which lines took it is in the
+    per-line dict itself.
+    """
+    chosen = {v for v in selected.values() if v != none}
+    if not chosen:
+        return none
+    return chosen.pop() if len(chosen) == 1 else "mixed"
+
+
+def _broad_map(
+    broad_type: str | dict[str, str] | None,
+    candidates: list[str],
+) -> dict[str, str]:
+    """Normalise a broad specification to ``{line: variant}``.
+
+    A string applies one variant to every line in *candidates* (the
+    grouped mode); a dict gives each line its own variant (per-line
+    mode), with ``"narrow"`` / ``"off"`` entries meaning no broad.
+    """
+    if broad_type is None:
+        return {}
+    if isinstance(broad_type, dict):
+        return {
+            n: v for n, v in broad_type.items() if v not in ("narrow", "off", None)
+        }
+    return {n: broad_type for n in candidates}
+
+
+def _variant_label(
+    broad_type: str | dict[str, str] | None,
+    oiii_broad_type: str | None = None,
+    hei_broad_type: str | dict[str, str] | None = None,
+) -> str:
+    """Name of a model variant, e.g. ``"broad1+oiii_both"``.
+
+    Per-line specifications are written ``"HALPHA:broad1"``, with He I
+    entries wrapped as ``"hei[HEI_5877:broad1]"``.
+    """
+
+    def fmt(spec):
+        return ",".join(f"{n}:{v}" for n, v in spec.items())
+
+    parts = []
+    if isinstance(broad_type, dict):
+        if _broad_map(broad_type, []):
+            parts.append(fmt(_broad_map(broad_type, [])))
+    elif broad_type is not None:
+        parts.append(broad_type)
+    if oiii_broad_type is not None:
+        parts.append(f"oiii_{oiii_broad_type}")
+    if isinstance(hei_broad_type, dict):
+        if _broad_map(hei_broad_type, []):
+            parts.append(f"hei[{fmt(_broad_map(hei_broad_type, []))}]")
+    elif hei_broad_type is not None:
+        parts.append(f"hei_{hei_broad_type}")
+    return "+".join(parts) if parts else "narrow"
+
+
 def _add_broad_lines(
     line_names: list[str],
-    broad_type: str | None,
+    broad_type: str | dict[str, str] | None,
     *,
     oiii_broad_type: str | None = None,
-    hei_broad_type: str | None = None,
+    hei_broad_type: str | dict[str, str] | None = None,
     balmer_broad_lines: list[str] | None = None,
 ) -> list[str]:
     """Add broad Balmer, [OIII], and/or He I entries to a line list.
@@ -600,10 +830,12 @@ def _add_broad_lines(
     ----------
     line_names : list of str
         Base narrow line names.
-    broad_type : {"broad1", "broad2", "both", None}
-        Balmer broad variant.  ``None`` skips Balmer broad lines.
+    broad_type : {"broad1", "broad2", "both", None} or dict
+        Balmer broad variant.  ``None`` skips Balmer broad lines.  A
+        dict ``{line: variant}`` gives each Balmer line its own variant
+        (per-line selection); *balmer_broad_lines* is then ignored.
     balmer_broad_lines : list of str, optional
-        Balmer lines that receive *broad_type* (default
+        Balmer lines that receive a string *broad_type* (default
         :data:`BROAD_CANDIDATES`).
     oiii_broad_type : {"broad1", "broad2", "both", None}
         [OIII] broad variant.  ``None`` skips OIII broad lines.
@@ -612,54 +844,35 @@ def _add_broad_lines(
         2000–5000 km/s, fast wind).  The ``_BROAD`` / ``_BROAD2``
         suffixes trigger the matching velocity bounds in
         ``jwspecfit.fitter`` automatically.
+    hei_broad_type : {"broad1", "broad2", "both", None} or dict
+        He I broad variant, for every He I candidate (string) or per
+        line (dict).
 
     Returns
     -------
     list of str
         Extended line list with broad entries.
     """
+    balmer = _broad_map(broad_type, balmer_broad_lines or BROAD_CANDIDATES)
+    groups = (
+        (BROAD_CANDIDATES, balmer),
+        (OIII_BROAD_CANDIDATES, _broad_map(oiii_broad_type, OIII_BROAD_CANDIDATES)),
+        (HEI_BROAD_CANDIDATES, _broad_map(hei_broad_type, HEI_BROAD_CANDIDATES)),
+    )
     extended = list(line_names)
-    if broad_type is not None:
-        if balmer_broad_lines is None:
-            balmer_broad_lines = BROAD_CANDIDATES
-        for base in balmer_broad_lines:
-            if base not in line_names:
+    for candidates, spec in groups:
+        # Candidate order, not dict order, so the parameter vector does
+        # not depend on the order lines were selected in.
+        for base in candidates:
+            if base not in line_names or base not in spec:
                 continue
-            if broad_type in ("broad1", "both"):
-                bname = f"{base}_BROAD"
-                if bname not in extended:
-                    extended.append(bname)
-                    REST_LINES_A[bname] = REST_LINES_A[base]
-            if broad_type in ("broad2", "both"):
-                bname = f"{base}_BROAD2"
-                if bname not in extended:
-                    extended.append(bname)
-                    REST_LINES_A[bname] = REST_LINES_A[base]
-    if oiii_broad_type is not None:
-        for base in OIII_BROAD_CANDIDATES:
-            if base not in line_names:
-                continue
-            if oiii_broad_type in ("broad1", "both"):
-                bname = f"{base}_BROAD"
-                if bname not in extended:
-                    extended.append(bname)
-                    REST_LINES_A[bname] = REST_LINES_A[base]
-            if oiii_broad_type in ("broad2", "both"):
-                bname = f"{base}_BROAD2"
-                if bname not in extended:
-                    extended.append(bname)
-                    REST_LINES_A[bname] = REST_LINES_A[base]
-    if hei_broad_type is not None:
-        for base in HEI_BROAD_CANDIDATES:
-            if base not in line_names:
-                continue
-            if hei_broad_type in ("broad1", "both"):
-                bname = f"{base}_BROAD"
-                if bname not in extended:
-                    extended.append(bname)
-                    REST_LINES_A[bname] = REST_LINES_A[base]
-            if hei_broad_type in ("broad2", "both"):
-                bname = f"{base}_BROAD2"
+            suffixes = []
+            if spec[base] in ("broad1", "both"):
+                suffixes.append("_BROAD")
+            if spec[base] in ("broad2", "both"):
+                suffixes.append("_BROAD2")
+            for suffix in suffixes:
+                bname = f"{base}{suffix}"
                 if bname not in extended:
                     extended.append(bname)
                     REST_LINES_A[bname] = REST_LINES_A[base]
@@ -685,7 +898,7 @@ def _fit_model_variant(
     R: float | Callable | None,
     continuum: np.ndarray,
     deg: int,
-    broad_type: str | None = None,
+    broad_type: str | dict[str, str] | None = None,
     n_boot: int = 200,
     narrow_fit: FitResult | None = None,
     n_jobs: int = -1,
@@ -700,7 +913,7 @@ def _fit_model_variant(
     niv_doublet_ratio: float | None = None,
     ciii_doublet_ratio: float | None = None,
     oiii_broad_type: str | None = None,
-    hei_broad_type: str | None = None,
+    hei_broad_type: str | dict[str, str] | None = None,
     centroid_max_sigma: float = 1.0,
     balmer_broad_lines: list[str] | None = None,
     tie_balmer_to_oiii: bool = True,
@@ -710,8 +923,12 @@ def _fit_model_variant(
 
     Parameters
     ----------
-    broad_type : str or None
-        ``None`` for narrow-only, or ``"broad1"``, ``"broad2"``, ``"both"``.
+    broad_type : str, dict or None
+        ``None`` for narrow-only, or ``"broad1"``, ``"broad2"``, ``"both"``
+        for every line in *balmer_broad_lines*, or ``{line: variant}`` for
+        a per-line Balmer configuration.
+    hei_broad_type : str, dict or None
+        He I broad variant, for every candidate (string) or per line (dict).
     balmer_broad_lines : list of str, optional
         Balmer lines that receive *broad_type* (default
         :data:`BROAD_CANDIDATES`).
@@ -724,10 +941,10 @@ def _fit_model_variant(
     tuple
         ``(FitResult, BIC)``.
     """
-    any_broad = (
-        broad_type is not None
+    any_broad = bool(
+        _broad_map(broad_type, BROAD_CANDIDATES)
         or oiii_broad_type is not None
-        or hei_broad_type is not None
+        or _broad_map(hei_broad_type, HEI_BROAD_CANDIDATES)
     )
     if any_broad:
         fit_lines_list = _add_broad_lines(
@@ -751,14 +968,7 @@ def _fit_model_variant(
                 narrow_fit.params[2 * nL_narrow + i],    # sigma
             )
 
-    parts = []
-    if broad_type is not None:
-        parts.append(broad_type)
-    if oiii_broad_type is not None:
-        parts.append(f"oiii_{oiii_broad_type}")
-    if hei_broad_type is not None:
-        parts.append(f"hei_{hei_broad_type}")
-    variant_label = "+".join(parts) if parts else "narrow"
+    variant_label = _variant_label(broad_type, oiii_broad_type, hei_broad_type)
     result = fit_lines(
         spec, z, grating=grating, R=R, lines=fit_lines_list, deg=deg, n_boot=n_boot,
         n_jobs=n_jobs, sigma_factor=sigma_factor, centroid_vmax=centroid_vmax,
@@ -804,6 +1014,7 @@ def fit_with_broad(
     balmer_broad_lines: list[str] | None = None,
     fit_oiii_broad: bool = False,
     fit_hei_broad: bool = False,
+    broad_selection: str = "per_line",
     n_boot: int = 1000,
     n_boot_bic: int = 100,
     n_jobs: int = -1,
@@ -846,6 +1057,19 @@ def fit_with_broad(
     The two tests are independent — both can be selected, only one,
     or neither.
 
+    With ``broad_selection="per_line"`` (default) the Balmer and He I
+    tests are run line by line: each line gets its own narrow / broad1 /
+    broad2 / both comparison, scored on its own ±3000 km/s window, so
+    Hα can take a broad component while Hβ does not.  Lines are tested
+    strongest first (Hα, Hβ, Hγ, Hδ; He I in
+    :data:`HEI_BROAD_CANDIDATES` order), each with the lines already
+    decided held at their selected configuration, and each gated on its
+    own narrow SNR.  [OIII] 4959/5007 stay a single test: both arise
+    from the same upper level, so a broad component in one and not the
+    other is unphysical.  ``broad_selection="grouped"`` restores the
+    previous behaviour, in which one variant is chosen for all Balmer
+    lines at once (and one for all He I lines).
+
     Parameters
     ----------
     spectrum : Spectrum
@@ -881,6 +1105,11 @@ def fit_with_broad(
         on all observable He I lines (5877/6680/4472/...).  Within
         each tier all HeI broads share kinematics (anchored on first
         present).  Default ``False``.
+    broad_selection : {"per_line", "grouped"}
+        How the Balmer and He I tests decide.  ``"per_line"`` (default)
+        gives each line its own BIC test and lets lines differ;
+        ``"grouped"`` applies one BIC-selected variant to every line of
+        the group (the behaviour before this option existed).
     n_boot : int
         Number of bootstrap iterations for flux uncertainties (default 1000).
     n_boot_bic : int
@@ -927,6 +1156,12 @@ def fit_with_broad(
     """
     lines = canonical_line_names(lines)
     balmer_broad_lines = _resolve_balmer_broad_lines(balmer_broad_lines)
+    if broad_selection not in ("per_line", "grouped"):
+        raise ValueError(
+            f"broad_selection must be 'per_line' or 'grouped', not "
+            f"{broad_selection!r}."
+        )
+    per_line = broad_selection == "per_line"
     # One seeded stream for every BIC bootstrap stage, so a rerun selects
     # the same model.
     bic_rng = np.random.default_rng(seed)
@@ -975,6 +1210,24 @@ def fit_with_broad(
         z, narrow_lines, grating=grating, R=R, deg=deg,
         clip_sigma=clip_sigma, moving_average=moving_average,
         lya_break=lya_break or "Lya" in narrow_lines,
+    )
+
+    # Settings every model variant shares (per-line stages).
+    fit_kw = dict(
+        sigma_factor=sigma_factor, centroid_vmax=centroid_vmax,
+        centroid_max_sigma=centroid_max_sigma, moving_average=moving_average,
+        tie_uv_doublets=tie_uv_doublets, tie_uv_centroids=tie_uv_centroids,
+        tie_uv_widths=tie_uv_widths, sigma_overrides=sigma_overrides,
+        centroid_overrides=centroid_overrides,
+        niv_doublet_ratio=niv_doublet_ratio,
+        ciii_doublet_ratio=ciii_doublet_ratio,
+        balmer_broad_lines=balmer_broad_lines,
+        fix_blended_ratios=fix_blended_ratios,
+        tie_balmer_to_oiii=tie_balmer_to_oiii,
+    )
+    stage_kw = dict(
+        n_boot_bic=n_boot_bic, n_jobs=n_jobs, rng=bic_rng,
+        bic_delta=bic_delta, fit_kw=fit_kw,
     )
 
     # --- Phase 1: fast fits without bootstrap for BIC comparison ---
@@ -1041,9 +1294,12 @@ def fit_with_broad(
     )
     gate_snr = fit_narrow.lines[gate_line].snr if gate_line is not None else 0.0
 
-    skip_balmer_bic = (not fit_balmer_broad) or (gate_snr < snr_threshold)
+    # The grouped test below; per-line mode runs its own after it.
+    skip_balmer_bic = (
+        (not fit_balmer_broad) or per_line or (gate_snr < snr_threshold)
+    )
     if skip_balmer_bic:
-        if fit_balmer_broad:
+        if fit_balmer_broad and not per_line:
             logger.info(
                 "%s SNR=%.1f < %.1f; skipping Balmer broad fitting "
                 "(OIII broad still tested if requested).",
@@ -1179,6 +1435,51 @@ def fit_with_broad(
             bic_src, bic_narrow, bic_b1, bic_b2, bic_both, best_name,
         )
 
+    # --- Phase 3 (per-line): one BIC test per Balmer line ---
+    balmer_selected: dict[str, str] = {}
+    bic_balmer_lines: dict[str, dict[str, float]] = {}
+    bic_balmer_lines_boot: dict[str, dict[str, np.ndarray]] = {}
+    if per_line and fit_balmer_broad:
+        balmer_map: dict[str, str] = {}
+        balmer_baseline_fit = fit_narrow
+        for line in ("HALPHA", "HBETA", "HGAMMA", "HDELTA"):
+            if line not in balmer_broad_lines or line not in fit_narrow.lines:
+                continue
+            snr = balmer_baseline_fit.lines[line].snr
+            if snr < snr_threshold:
+                logger.info(
+                    "%s SNR=%.1f < %.1f; no broad test for it.",
+                    line, snr, snr_threshold,
+                )
+                continue
+            models = {
+                v: {"broad_type": {**balmer_map, line: v}}
+                for v in ("narrow", "broad1", "broad2", "both")
+            }
+            sel, bic, boot, fits = _run_bic_stage(
+                spectrum, z, narrow_lines, grating, R, continuum, deg,
+                fit_narrow, models,
+                _balmer_pixel_mask(spectrum.wave_um, z, lines=(line,)),
+                "narrow", desc=f"{line} BIC", **stage_kw,
+            )
+            balmer_selected[line] = sel
+            bic_balmer_lines[line] = bic
+            bic_balmer_lines_boot[line] = boot
+            for v, fit_v in fits.items():
+                all_fits[f"{line}:{v}"] = fit_v
+            if sel != "narrow":
+                balmer_map[line] = sel
+            balmer_baseline_fit = fits.get(sel, balmer_baseline_fit)
+        balmer_baseline = balmer_map or None
+        best_name = _summarise_selection(balmer_selected, "narrow")
+    else:
+        balmer_baseline = None if best_name == "narrow" else best_name
+        balmer_baseline_fit = all_fits.get(best_name, fit_narrow)
+        if not skip_balmer_bic:
+            balmer_selected = {
+                n: best_name for n in balmer_broad_lines if n in fit_narrow.lines
+            }
+
     # --- Phase 3.5: independent [OIII] outflow BIC test ---
     # Mirrors the Balmer Phase 3 logic but on OIII pixels.  Variants:
     # "off" / "broad1" / "broad2" / "both", with the same BROAD1 /
@@ -1192,14 +1493,14 @@ def fit_with_broad(
     }
     bic_oiii_boot: dict[str, np.ndarray] = {}
 
-    baseline_broad = None if best_name == "narrow" else best_name
+    baseline_broad = balmer_baseline
     oiii_candidates_present = [
         n for n in OIII_BROAD_CANDIDATES if n in narrow_lines
     ]
 
     if fit_oiii_broad and oiii_candidates_present:
         # SNR gate: use the best narrow OIII SNR from the Stage-1 baseline.
-        baseline_fit = all_fits.get(best_name, fit_narrow)
+        baseline_fit = balmer_baseline_fit
         oiii_snr = 0.0
         for cand in oiii_candidates_present:
             lr = baseline_fit.lines.get(cand)
@@ -1331,8 +1632,8 @@ def fit_with_broad(
         n for n in HEI_BROAD_CANDIDATES if n in narrow_lines
     ]
 
-    if fit_hei_broad and hei_candidates_present:
-        baseline_fit = all_fits.get(best_name, fit_narrow)
+    if fit_hei_broad and hei_candidates_present and not per_line:
+        baseline_fit = balmer_baseline_fit
         hei_snr = 0.0
         for cand in hei_candidates_present:
             lr = baseline_fit.lines.get(cand)
@@ -1449,29 +1750,61 @@ def fit_with_broad(
                     bic_hei["broad2"], bic_hei["both"], hei_selected,
                 )
 
-    hei_broad_type_sel = None if hei_selected == "off" else hei_selected
+    # --- Phase 3.6 (per-line): one BIC test per He I line ---
+    hei_selected_lines: dict[str, str] = {}
+    bic_hei_lines: dict[str, dict[str, float]] = {}
+    bic_hei_lines_boot: dict[str, dict[str, np.ndarray]] = {}
+    if per_line and fit_hei_broad:
+        hei_map: dict[str, str] = {}
+        hei_baseline_fit = balmer_baseline_fit
+        for line in hei_candidates_present:
+            lr = hei_baseline_fit.lines.get(line)
+            snr = lr.snr if lr is not None else 0.0
+            if snr < hei_snr_threshold:
+                logger.info(
+                    "%s SNR=%.1f < %.1f; no broad test for it.",
+                    line, snr, hei_snr_threshold,
+                )
+                continue
+            models = {
+                v: {
+                    "broad_type": balmer_baseline,
+                    "oiii_broad_type": oiii_broad_type_sel,
+                    "hei_broad_type": {**hei_map, line: v},
+                }
+                for v in ("off", "broad1", "broad2", "both")
+            }
+            sel, bic, boot, fits = _run_bic_stage(
+                spectrum, z, narrow_lines, grating, R, continuum, deg,
+                fit_narrow, models,
+                _hei_pixel_mask(spectrum.wave_um, z, [line]),
+                "off", desc=f"{line} BIC", **stage_kw,
+            )
+            hei_selected_lines[line] = sel
+            bic_hei_lines[line] = bic
+            bic_hei_lines_boot[line] = boot
+            for v, fit_v in fits.items():
+                all_fits[f"{line}:{v}"] = fit_v
+            if sel != "off":
+                hei_map[line] = sel
+            hei_baseline_fit = fits.get(sel, hei_baseline_fit)
+        hei_selected = _summarise_selection(hei_selected_lines, "off")
+        hei_broad_type_sel = hei_map or None
+    else:
+        hei_broad_type_sel = None if hei_selected == "off" else hei_selected
+        if any(np.isfinite(v) for v in bic_hei.values()):
+            hei_selected_lines = {n: hei_selected for n in hei_candidates_present}
 
     # --- Phase 4: re-fit only the selected model with bootstrap ---
-    selected_key_parts = []
-    if best_name != "narrow":
-        selected_key_parts.append(best_name)
-    if oiii_broad_type_sel is not None:
-        selected_key_parts.append(f"oiii_{oiii_broad_type_sel}")
-    if hei_broad_type_sel is not None:
-        selected_key_parts.append(f"hei_{hei_broad_type_sel}")
-    selected_key = "+".join(selected_key_parts) if selected_key_parts else "narrow"
-
-    any_broad_sel = (
-        best_name != "narrow"
-        or oiii_broad_type_sel is not None
-        or hei_broad_type_sel is not None
+    selected_key = _variant_label(
+        balmer_baseline, oiii_broad_type_sel, hei_broad_type_sel,
     )
+    any_broad_sel = selected_key != "narrow"
 
     if n_boot > 0:
-        broad_type = None if best_name == "narrow" else best_name
         best_fit, _ = _fit_model_variant(
             spectrum, z, narrow_lines, grating, R, continuum, deg,
-            broad_type=broad_type, n_boot=n_boot,
+            broad_type=balmer_baseline, n_boot=n_boot,
             narrow_fit=fit_narrow if any_broad_sel else None,
             n_jobs=n_jobs, sigma_factor=sigma_factor,
             centroid_vmax=centroid_vmax,
@@ -1493,7 +1826,7 @@ def fit_with_broad(
     elif any_broad_sel and selected_key not in all_fits:
         best_fit, _ = _fit_model_variant(
             spectrum, z, narrow_lines, grating, R, continuum, deg,
-            broad_type=None if best_name == "narrow" else best_name,
+            broad_type=balmer_baseline,
             n_boot=0,
             narrow_fit=fit_narrow,
             n_jobs=n_jobs, sigma_factor=sigma_factor,
@@ -1536,4 +1869,11 @@ def fit_with_broad(
         bic_hei_broad2=bic_hei["broad2"],
         bic_hei_both=bic_hei["both"],
         bic_hei_bootstrap=bic_hei_boot,
+        broad_selection=broad_selection,
+        balmer_selected=balmer_selected,
+        bic_balmer_lines=bic_balmer_lines,
+        bic_balmer_lines_bootstrap=bic_balmer_lines_boot,
+        hei_selected_lines=hei_selected_lines,
+        bic_hei_lines=bic_hei_lines,
+        bic_hei_lines_bootstrap=bic_hei_lines_boot,
     )

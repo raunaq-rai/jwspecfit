@@ -91,6 +91,7 @@ def fit_lines(
     balmer_broad_lines: list[str] | None = None,
     fit_oiii_broad: bool = False,
     fit_hei_broad: bool = False,
+    broad_selection: str = "per_line",
     n_boot_bic: int = 100,
     n_jobs: int = -1,
     snr_threshold: float = 5.0,
@@ -223,6 +224,14 @@ def fit_lines(
         component shared (with common kinematics per tier) across all
         observable He I lines, gated by the best narrow He I SNR.
         Default ``False``.
+    broad_selection : {"per_line", "grouped"}
+        How the Balmer and He I broad tests decide.  ``"per_line"``
+        (default) gives every line its own BIC test on its own window, so
+        e.g. Hα can take a broad component while Hβ does not;
+        ``"grouped"`` applies one BIC-selected variant to every Balmer
+        (and every He I) line, the behaviour before this option.  [OIII]
+        4959/5007 are always tested together.  See
+        :func:`jwspecfit.fit_with_broad`.
     n_boot_bic : int
         Bootstrap iterations for the BIC model selection; ``0`` uses a
         single-point BIC.  Only used when a broad flag is set
@@ -365,6 +374,7 @@ def fit_lines(
         balmer_broad_lines=balmer_broad_lines,
         fit_oiii_broad=fit_oiii_broad,
         fit_hei_broad=fit_hei_broad,
+        broad_selection=broad_selection,
         n_boot_bic=n_boot_bic,
         n_jobs=n_jobs,
         snr_threshold=snr_threshold,
@@ -414,6 +424,7 @@ def fit_with_broad(
     balmer_broad_lines: list[str] | None = None,
     fit_oiii_broad: bool = False,
     fit_hei_broad: bool = False,
+    broad_selection: str = "per_line",
     n_boot_bic: int = 100,
     n_jobs: int = -1,
     snr_threshold: float = 5.0,
@@ -482,6 +493,14 @@ def fit_with_broad(
         If ``True``, run an independent BIC test for a broad He I
         component shared across all observable He I lines, gated by the
         best narrow He I SNR.  Default ``False``.
+    broad_selection : {"per_line", "grouped"}
+        How the Balmer and He I broad tests decide.  ``"per_line"``
+        (default) gives every line its own BIC test on its own window, so
+        e.g. Hα can take a broad component while Hβ does not;
+        ``"grouped"`` applies one BIC-selected variant to every Balmer
+        (and every He I) line, the behaviour before this option.  [OIII]
+        4959/5007 are always tested together.  See
+        :func:`jwspecfit.fit_with_broad`.
     n_boot_bic : int
         Bootstrap iterations for the BIC model selection; ``0`` uses a
         single-point BIC (default 100).
@@ -535,6 +554,7 @@ def fit_with_broad(
         balmer_broad_lines=balmer_broad_lines,
         fit_oiii_broad=fit_oiii_broad,
         fit_hei_broad=fit_hei_broad,
+        broad_selection=broad_selection,
         n_boot_bic=n_boot_bic,
         n_jobs=n_jobs,
         snr_threshold=snr_threshold,

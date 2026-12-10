@@ -1055,6 +1055,7 @@ def _fit_with_broad_mcmc(
     balmer_broad_lines: list[str] | None = None,
     fit_oiii_broad: bool = False,
     fit_hei_broad: bool = False,
+    broad_selection: str = "per_line",
     n_boot_bic: int = 100,
     n_jobs: int = -1,
     snr_threshold: float = 5.0,
@@ -1128,6 +1129,10 @@ def _fit_with_broad_mcmc(
     fit_oiii_broad : bool
         If ``True`` (default), run an independent BIC test for a broad
         component on [OIII] 5007/4959 (outflow signature).
+    broad_selection : {"per_line", "grouped"}
+        ``"per_line"`` (default) runs the Balmer and He I broad BIC tests
+        line by line; ``"grouped"`` gives every line of a group one
+        variant.  See :func:`jwspecfit.fit_with_broad`.
     n_boot_bic : int
         Bootstrap iterations for BIC model selection (default 100).
         Set to 0 for single-point BIC.
@@ -1192,6 +1197,7 @@ def _fit_with_broad_mcmc(
         balmer_broad_lines=balmer_broad_lines,
         fit_oiii_broad=fit_oiii_broad,
         fit_hei_broad=fit_hei_broad,
+        broad_selection=broad_selection,
         n_boot=0,
         n_boot_bic=n_boot_bic,
         n_jobs=n_jobs,
@@ -1280,4 +1286,9 @@ def _fit_with_broad_mcmc(
         bic_hei_broad1=bic_result.bic_hei_broad1,
         bic_hei_broad2=bic_result.bic_hei_broad2,
         bic_hei_both=bic_result.bic_hei_both,
+        broad_selection=bic_result.broad_selection,
+        balmer_selected=bic_result.balmer_selected,
+        bic_balmer_lines=bic_result.bic_balmer_lines,
+        hei_selected_lines=bic_result.hei_selected_lines,
+        bic_hei_lines=bic_result.bic_hei_lines,
     )

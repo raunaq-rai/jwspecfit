@@ -174,6 +174,14 @@ def save_mcmc_result(
         save_kwargs["bic_broad1"] = np.array([result.bic_broad1])
         save_kwargs["bic_broad2"] = np.array([result.bic_broad2])
         save_kwargs["bic_both"] = np.array([result.bic_both])
+        # Per-component selection, JSON-encoded (dicts of line -> variant).
+        save_kwargs["broad_selection_json"] = np.array([json.dumps({
+            "broad_selection": result.broad_selection,
+            "balmer_selected": result.balmer_selected,
+            "oiii_selected": result.oiii_selected,
+            "hei_selected": result.hei_selected,
+            "hei_selected_lines": result.hei_selected_lines,
+        })])
 
     np.savez_compressed(path, **save_kwargs)
     logger.info("Saved %s to %s", type(result).__name__, path)
@@ -305,6 +313,12 @@ def load_mcmc_result(
             bic_broad1=float(data["bic_broad1"][0]),
             bic_broad2=float(data["bic_broad2"][0]),
             bic_both=float(data["bic_both"][0]),
+            # Files written before the per-line selection lack this key.
+            **(
+                json.loads(str(data["broad_selection_json"][0]))
+                if "broad_selection_json" in data
+                else {}
+            ),
         )
 
     logger.info("Loaded %s from %s", type(mcmc).__name__, path)

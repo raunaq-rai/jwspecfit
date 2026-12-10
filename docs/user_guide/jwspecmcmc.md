@@ -110,7 +110,10 @@ jwspecfit.plot_fit(fit_result)
 `jwspecfit.fit_with_broad`, then MCMC-samples the winning model. Set
 `fit_balmer_broad=True` (and/or `fit_oiii_broad`, `fit_hei_broad`) to
 opt in; the default is narrow-only. `balmer_broad_lines` (e.g. `["HALPHA"]`)
-limits which Balmer lines get the broad component.
+limits which Balmer lines get the broad component. By default each Balmer
+and He I line is decided by its own BIC test (`broad_selection="per_line"`;
+`"grouped"` gives one variant to the whole group), and the sampler —
+emcee, nautilus or NUTS — samples exactly the per-line model selected.
 
 ## Full parameter reference
 
@@ -181,6 +184,7 @@ Required arguments have no default.
 |---|---|---|
 | `fit_balmer_broad` | `False` | Run BIC selection for a broad Balmer component (narrow / intermediate / very-broad / both), gated by the SNR of the strongest line in `balmer_broad_lines`. |
 | `balmer_broad_lines` | `None` | Balmer lines that get the broad component, from `"HALPHA"`, `"HBETA"`, `"HDELTA"`, `"HGAMMA"`; e.g. `["HALPHA"]` tests a broad Hα alone. `None` uses all four. |
+| `broad_selection` | `"per_line"` | `"per_line"`: each Balmer and He I line gets its own BIC test on its own window and SNR gate, so Hα can be broad while Hβ is narrow. `"grouped"`: one variant for every line of the group (the earlier behaviour). [OIII] 4959/5007 are always tested together. |
 | `fit_oiii_broad` | `False` | Independent BIC test for a broad [OIII] 4959/5007 component (outflow signature), gated by [OIII] 5007 SNR. |
 | `fit_hei_broad` | `False` | Independent BIC test for a broad He I component shared across all observable He I lines, gated by the best narrow He I SNR. |
 | `n_boot_bic` | `100` | Bootstrap iterations for BIC model selection; `0` uses a single-point BIC. Only used when a broad flag is set. |

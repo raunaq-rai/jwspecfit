@@ -464,6 +464,18 @@ This is reported as `flux_err_cont` with the assumed σ in
    ≥ `bic_delta` (default 6).
 5. The bootstrap noise is seeded (`seed`, default 42), so a rerun selects
    the same model.
+6. **Per-line selection** (`broad_selection="per_line"`, the default).
+   Steps 1–4 are run separately for each Balmer line (Hα, Hβ, Hγ, Hδ, in
+   that order) and each He I line: the SNR gate is the line's own narrow
+   SNR, N is the pixels within ±3000 km s⁻¹ of that line alone, and the
+   models differ only in that line's broad components, with every line
+   already decided held at its selected model.  Broad Balmer components
+   are not kinematically tied to one another, so the decisions are
+   independent; He I broads share kinematics within a tier, so a later
+   He I line is tested against the broad profile an earlier one fixed.
+   [OIII] 4959/5007 remain one test.  `broad_selection="grouped"` gives
+   one model to the whole group, as described in steps 1–4 (bit-identical
+   to the behaviour before this option).
 
 The narrow-only fit seeds the narrow lines of the broad models, but sets
 no bounds on them: a narrow-only fit absorbs broad wings into the narrow

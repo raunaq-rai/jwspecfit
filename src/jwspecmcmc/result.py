@@ -603,6 +603,16 @@ class MCMCBroadFitResult:
     bic_hei_broad1: float = float("nan")
     bic_hei_broad2: float = float("nan")
     bic_hei_both: float = float("nan")
+    # Per-line selection (``broad_selection="per_line"``, the default):
+    # the variant chosen for each tested Balmer / He I line and, in
+    # per-line mode, each line's BICs on its own window.  In that mode
+    # ``selected_model`` is the variant shared by the Balmer lines that
+    # took a broad (or "mixed") and the grouped broad BICs are NaN.
+    broad_selection: str = "grouped"
+    balmer_selected: dict[str, str] = field(default_factory=dict)
+    bic_balmer_lines: dict[str, dict[str, float]] = field(default_factory=dict)
+    hei_selected_lines: dict[str, str] = field(default_factory=dict)
+    bic_hei_lines: dict[str, dict[str, float]] = field(default_factory=dict)
 
     @property
     def oiii_broad_selected(self) -> bool:

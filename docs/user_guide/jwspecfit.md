@@ -186,10 +186,35 @@ result = jwspecfit.fit_with_broad(
 )
 ```
 
-Each broad line adds an amplitude and a width to the parameter count, so
-a line with no detectable broad wing only raises the BIC penalty. The
-bootstrap BIC is scored on the Hα/Hβ windows among the requested lines,
-and the SNR gate uses the strongest of them (Hα > Hβ > Hγ > Hδ).
+### Per-line selection (default)
+
+Each Balmer line gets its own BIC test (`broad_selection="per_line"`), so
+Hα can take a broad component while Hβ stays narrow. Lines are tested
+strongest first (Hα, Hβ, Hγ, Hδ), each scored on its own ±3000 km s⁻¹
+window with the lines already decided held at their chosen model, and
+each gated on its own narrow SNR (`snr_threshold`). He I lines are
+decided the same way, one at a time. [OIII] 4959/5007 are always tested
+together, since both come from the same upper level.
+
+```python
+print(result.balmer_selected)    # {"HALPHA": "broad2", "HBETA": "narrow", ...}
+print(result.bic_balmer_lines["HALPHA"])   # {"narrow": ..., "broad1": ..., ...}
+print(result.hei_selected_lines)           # {"HEI_5877": "off", ...}
+```
+
+`selected_model` then reports the variant shared by the Balmer lines that
+took a broad (or `"mixed"`), and the grouped `bic_broad1`/`bic_broad2`/
+`bic_both` fields are NaN.
+
+### Grouped selection
+
+`broad_selection="grouped"` restores the earlier behaviour: one variant
+is chosen for all requested Balmer lines at once (and one for all He I
+lines). Each broad line adds an amplitude and a width to the parameter
+count, so a line with no detectable broad wing only raises the BIC
+penalty. The bootstrap BIC is scored on the Hα/Hβ windows among the
+requested lines, and the SNR gate uses the strongest of them
+(Hα > Hβ > Hγ > Hδ).
 
 ## UV and absorption lines
 

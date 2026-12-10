@@ -6,6 +6,32 @@ history on GitHub is the authoritative source.
 
 ## Unreleased
 
+### Broad components are now selected line by line
+
+- `fit_with_broad`, `jwspecfit.fit_lines`, `jwspecmcmc.fit_lines` and
+  `jwspecmcmc.fit_with_broad` take `broad_selection="per_line"` (new
+  default) or `"grouped"`. Before, the Balmer BIC test chose one variant
+  (narrow / broad1 / broad2 / both) and gave it to every Balmer line, so a
+  broad Hα forced a broad Hβ, Hγ and Hδ. Now each Balmer line, and each
+  He I line, gets its own BIC test on its own ±3000 km/s window and is
+  gated on its own SNR. Lines are tested strongest first, each with the
+  lines already decided held at their selected model. [OIII] 4959/5007
+  stay one test (same upper level).
+- On a synthetic G395M spectrum with a broad Hα (σ = 1300 km/s) and a
+  purely narrow Hβ, grouped mode added a broad2 Hβ; per-line mode keeps
+  Hβ narrow and recovers its flux (2.84 vs 3.0 × 10⁻¹⁹ input).
+- New result fields: `broad_selection`, `balmer_selected`,
+  `bic_balmer_lines`, `hei_selected_lines`, `bic_hei_lines` (and the
+  bootstrap distributions on `BroadFitResult`). In per-line mode
+  `selected_model` / `hei_selected` give the variant shared by the lines
+  that took a broad, or `"mixed"`, and the grouped broad BIC fields
+  are NaN.
+  `save_mcmc_result` stores the selection; older files still load.
+- **Results change by default** for any fit with `fit_balmer_broad` or
+  `fit_hei_broad`. `broad_selection="grouped"` reproduces the previous
+  output bit for bit (checked against the previous code with the
+  bootstrap BIC and bootstrap fluxes).
+
 ### A missing [O III] 4959 is no longer taken as zero in T_e
 
 - Every [O III] T_e diagnostic (`compute_Te_OIII`,

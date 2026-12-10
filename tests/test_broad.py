@@ -67,7 +67,7 @@ class TestFitWithBroad:
 
     def test_bic_values_finite(self, prism_spectrum):
         result = fit_with_broad(
-            prism_spectrum, z=6.0, grating="PRISM",
+            prism_spectrum, z=6.0, grating="PRISM", broad_selection="grouped",
             fit_balmer_broad=True, n_boot=0, n_boot_bic=0,
         )
         assert np.isfinite(result.bic_narrow)
@@ -90,7 +90,7 @@ class TestFitWithBroad:
     def test_bic_bootstrap_auto(self, grating_spectrum):
         """Bootstrap BIC with small n_boot_bic."""
         result = fit_with_broad(
-            grating_spectrum, z=5.0, grating="G395M",
+            grating_spectrum, z=5.0, grating="G395M", broad_selection="grouped",
             fit_balmer_broad=True,
             n_boot=0, n_boot_bic=3, n_jobs=1, snr_threshold=0.0,
         )
@@ -128,6 +128,7 @@ class TestBroadFitPlumbing:
         """
         result = fit_with_broad(
             prism_spectrum, z=6.0, grating="PRISM", fit_hei_broad=True,
+            broad_selection="grouped",
             n_boot=0, n_boot_bic=0, hei_snr_threshold=0.0,
         )
         assert np.isfinite(result.bic_hei_off)
@@ -213,6 +214,7 @@ class TestBalmerBroadLines:
         result = fit_with_broad(
             prism_spectrum, z=6.0, grating="PRISM",
             fit_balmer_broad=True, balmer_broad_lines=["HALPHA"],
+            broad_selection="grouped",
             n_boot=0, n_boot_bic=0, snr_threshold=0.0,
         )
         for variant in ("broad1", "broad2", "both"):
@@ -242,6 +244,7 @@ class TestBalmerBroadLines:
         fit_with_broad(
             grating_spectrum, z=5.0, grating="G395M",
             fit_balmer_broad=True, balmer_broad_lines=["HALPHA"],
+            broad_selection="grouped",
             n_boot=0, n_boot_bic=2, n_jobs=1, snr_threshold=0.0,
         )
         # 3 variants x 2 bootstrap draws + 3 real-data fits.
@@ -260,6 +263,7 @@ class TestBalmerBroadLines:
             pytest.skip("needs Hα detected more strongly than Hβ")
         kw = dict(
             z=6.0, grating="PRISM", fit_balmer_broad=True,
+            broad_selection="grouped",
             n_boot=0, n_boot_bic=0, snr_threshold=0.5 * (ha + hb),
         )
         hb_only = fit_with_broad(prism_spectrum, balmer_broad_lines=["HBETA"], **kw)
@@ -373,7 +377,7 @@ class TestBroadPathRegressions:
     def test_bootstrap_bic_selection_is_reproducible(self):
         spec = _synthetic_g395m(self.Z, self.NARROW, seed=4)
         kw = dict(lines=self.LINES, fit_balmer_broad=True, balmer_broad_lines=["HALPHA"],
-                  n_boot=0, n_boot_bic=8, n_jobs=1)
+                  broad_selection="grouped", n_boot=0, n_boot_bic=8, n_jobs=1)
         a, b = fit_with_broad(spec, self.Z, **kw), fit_with_broad(spec, self.Z, **kw)
         assert a.selected_model == b.selected_model
         assert a.bic_narrow == b.bic_narrow
@@ -384,8 +388,91 @@ class TestBroadPathRegressions:
 
         spec = _synthetic_g395m(self.Z, self.NARROW, seed=5)
         res = fit_with_broad(spec, self.Z, lines=self.LINES, fit_balmer_broad=True,
-                             balmer_broad_lines=["HALPHA"], n_boot=0, n_boot_bic=12, n_jobs=1)
+                             balmer_broad_lines=["HALPHA"], broad_selection="grouped",
+                             n_boot=0, n_boot_bic=12, n_jobs=1)
         n_pix = int(np.sum(_balmer_pixel_mask(spec.wave_um, self.Z, lines=["HALPHA"])))
         k = int(np.sum(res.all_fits["narrow"].constraints.free_mask()))
         chi2 = np.median(res.bic_bootstrap["narrow"]) - k * np.log(n_pix)
         assert 0.6 < chi2 / n_pix < 1.4
+
+
+class TestPerLineSelection:
+    """``broad_selection="per_line"`` (default) decides each line on its own BIC."""
+
+    Z = 5.0
+    LINES = TestBroadPathRegressions.LINES
+    # Broad Hα only; Hβ is purely narrow.
+    COMPS = TestBroadPathRegressions.NARROW + [(REST_LINES_A["HALPHA"], 2.7e-18, 1300)]
+
+    def test_add_broad_lines_takes_a_per_line_map(self):
+        out = _add_broad_lines(
+            ["HBETA", "HALPHA", "HEI_5877", "HEI_6680"],
+            {"HBETA": "narrow", "HALPHA": "both"},
+            hei_broad_type={"HEI_6680": "broad1", "HEI_5877": "off"},
+        )
+        assert [n for n in out if "_BROAD" in n] == [
+            "HALPHA_BROAD", "HALPHA_BROAD2", "HEI_6680_BROAD",
+        ]
+
+    def test_rejects_unknown_mode(self, prism_spectrum):
+        with pytest.raises(ValueError, match="broad_selection"):
+            fit_with_broad(prism_spectrum, z=6.0, fit_balmer_broad=True,
+                           broad_selection="all")
+
+    @pytest.mark.parametrize("n_boot_bic", [0, 4])
+    def test_broad_halpha_does_not_force_a_broad_hbeta(self, n_boot_bic):
+        spec = _synthetic_g395m(self.Z, self.COMPS, seed=11)
+        res = fit_with_broad(
+            spec, self.Z, lines=self.LINES, fit_balmer_broad=True,
+            balmer_broad_lines=["HALPHA", "HBETA"],
+            n_boot=0, n_boot_bic=n_boot_bic, n_jobs=1,
+        )
+        assert res.broad_selection == "per_line"
+        assert res.balmer_selected["HALPHA"] != "narrow"
+        assert res.balmer_selected["HBETA"] == "narrow"
+        assert res.selected_model == res.balmer_selected["HALPHA"]
+        broad = {n for n in res.best_fit.line_names if "_BROAD" in n}
+        assert broad and all(n.startswith("HALPHA_") for n in broad)
+        for line in ("HALPHA", "HBETA"):
+            assert set(res.bic_balmer_lines[line]) == {"narrow", "broad1", "broad2", "both"}
+            if n_boot_bic:
+                assert len(res.bic_balmer_lines_bootstrap[line]["narrow"]) == n_boot_bic
+        # The grouped broad BICs are not defined in per-line mode.
+        assert np.isnan(res.bic_broad1) and np.isnan(res.bic_both)
+
+    def test_grouped_applies_one_variant_to_every_line(self):
+        spec = _synthetic_g395m(self.Z, self.COMPS, seed=11)
+        res = fit_with_broad(
+            spec, self.Z, lines=self.LINES, fit_balmer_broad=True,
+            balmer_broad_lines=["HALPHA", "HBETA"], broad_selection="grouped",
+            n_boot=0, n_boot_bic=0,
+        )
+        assert res.selected_model != "narrow"
+        assert res.balmer_selected == {"HALPHA": res.selected_model,
+                                       "HBETA": res.selected_model}
+        assert any(n.startswith("HBETA_BROAD") for n in res.best_fit.line_names)
+
+    def test_each_line_gated_on_its_own_snr(self):
+        """A line below snr_threshold is not tested; the others still are."""
+        spec = _synthetic_g395m(self.Z, self.COMPS, seed=11)
+        narrow = fit_with_broad(spec, self.Z, lines=self.LINES, n_boot=0).best_fit
+        ha, hb = narrow.lines["HALPHA"].snr, narrow.lines["HBETA"].snr
+        assert ha > hb
+        res = fit_with_broad(
+            spec, self.Z, lines=self.LINES, fit_balmer_broad=True,
+            balmer_broad_lines=["HALPHA", "HBETA"], snr_threshold=0.5 * (ha + hb),
+            n_boot=0, n_boot_bic=0,
+        )
+        assert set(res.balmer_selected) == {"HALPHA"}
+
+    def test_hei_lines_decided_individually(self, prism_spectrum):
+        res = fit_with_broad(
+            prism_spectrum, z=6.0, grating="PRISM", fit_hei_broad=True,
+            n_boot=0, n_boot_bic=0, hei_snr_threshold=0.0,
+        )
+        assert res.hei_selected_lines
+        assert set(res.hei_selected_lines) == set(res.bic_hei_lines)
+        for line, sel in res.hei_selected_lines.items():
+            assert sel in ("off", "broad1", "broad2", "both")
+            has_broad = any(n.startswith(f"{line}_BROAD") for n in res.best_fit.line_names)
+            assert has_broad == (sel != "off")
