@@ -62,6 +62,8 @@ def make_jax_log_likelihood(
     free_mask = constraints.free_mask()
     free_idx = np.where(free_mask)[0]
     ops_full = constraints.tying_ops_full()
+    pre_ops = [(int(k), int(d), int(s), float(a), float(b))
+               for k, d, s, a, b in constraints.pre_ops()]
 
     # Convert to Python tuples for static tracing.
     ops_tuples = [(int(d), int(s), float(r)) for d, s, r, _, _ in ops_full]
@@ -106,6 +108,13 @@ def make_jax_log_likelihood(
         # Expand free → full parameter vector.
         full = jnp.zeros(n_full, dtype=jnp.float64)
         full = full.at[free_idx_jax].set(p_gauss)
+
+        # Multiplet shares and fixed velocity widths (ConstraintSet.pre_ops).
+        for k, d, s, a, b in pre_ops:
+            if k == 0:
+                full = full.at[d].set(full[d] * full[s])
+            else:
+                full = full.at[d].set(jnp.sqrt((a * full[s]) ** 2 + b))
 
         # Apply tying ops (loop unrolled at trace time).
         for d, s, r, a_s, a_d in ops_jax:

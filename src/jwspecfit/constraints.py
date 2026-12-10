@@ -187,6 +187,21 @@ class ConstraintSet:
         dispersion and each line keeps its own instrumental width (see
         :func:`tied_width`); without it widths scale with wavelength, which
         is exact only at constant R.
+    optical_multiplets : list of str, optional
+        Keys of :data:`jwspecfit.multiplets.ALL_MULTIPLETS` to fit as
+        multiplets: one free flux on the anchor, members at fixed
+        laboratory spacing with the anchor's velocity and intrinsic width,
+        and fixed or bounded flux shares.  A member with a bounded share
+        keeps a free parameter that holds its *share* ``F / F(anchor)``,
+        not its flux (see :meth:`share_params`).
+    niii_optical_ratio_mode : str
+        ``"lte"`` fixes N III 4634/4641 at 5/9; ``"free"`` (Bowen
+        fluorescence) frees it within :data:`~jwspecfit.multiplets.NIII_BOWEN_BOUNDS`.
+    multiplet_width_ties : dict, optional
+        Group key to a reference line (share its intrinsic sigma_v) or a
+        float (sigma_v in km/s); see
+        :func:`jwspecfit.multiplets.resolve_width_ties`.  Resolvable members
+        listed in :attr:`blended_doublets` have their share fixed.
     """
 
     line_names: list[str]
@@ -200,6 +215,9 @@ class ConstraintSet:
     ciii_doublet_ratio: float | None = None
     fix_branching_ratios: bool = True
     sigma_inst_A: dict[str, float] | None = None
+    optical_multiplets: list[str] | None = None
+    niii_optical_ratio_mode: str = "lte"
+    multiplet_width_ties: dict[str, str | float] | None = None
 
     def __post_init__(self) -> None:
         # Constraints saved before a line key was renamed carry the old name.
@@ -213,6 +231,149 @@ class ConstraintSet:
             self.blended_doublets = canonical_line_names(
                 set(self.blended_doublets), warn=False,
             )
+        if self.optical_multiplets is not None:
+            self.optical_multiplets = list(self.optical_multiplets) or None
+
+    def _multiplet_plan(self):
+        """Fitted multiplets with each member's share: fixed or bounded.
+
+        Returns
+        -------
+        list of (Multiplet, dict, dict)
+            ``(multiplet, fixed, free)`` for every enabled multiplet whose
+            anchor is fitted: ``fixed`` maps member to share, ``free`` maps
+            member to ``(lo, hi, seed)``.  Members not fitted are left out.
+        """
+        from .multiplets import ALL_MULTIPLETS, NIII_BOWEN_BOUNDS
+
+        names = set(self.line_names)
+        blended = self.blended_doublets or set()
+        plan = []
+        for key in self.optical_multiplets or ():
+            m = ALL_MULTIPLETS[key]
+            if m.anchor not in names:
+                continue
+            bounds = dict(m.share_bounds)
+            if key == "NIII" and self.niii_optical_ratio_mode == "free":
+                bounds.update(NIII_BOWEN_BOUNDS)
+            for n in m.resolvable:
+                if n not in blended:
+                    bounds[n] = m.resolved_bounds
+            fixed, free = {}, {}
+            for n, share in m.shares.items():
+                if n not in names:
+                    continue
+                if n in bounds:
+                    lo, hi = bounds[n]
+                    free[n] = (lo, hi, float(np.clip(share, lo, hi - 0.1 * (hi - lo))))
+                else:
+                    fixed[n] = share
+            plan.append((m, fixed, free))
+        return plan
+
+    def share_params(self) -> dict[int, tuple[float, float, float]]:
+        """Full-vector indices of free share parameters, with their bounds.
+
+        Returns
+        -------
+        dict of int to (float, float, float)
+            Amplitude index of each member with a bounded share, mapped to
+            ``(lo, hi, seed)``.  That parameter holds ``F / F(anchor)``;
+            :meth:`apply` turns it into a flux.
+        """
+        idx = {n: i for i, n in enumerate(self.line_names)}
+        return {idx[n]: b for _, _, free in self._multiplet_plan() for n, b in free.items()}
+
+    def seed_shares(
+        self, p0: np.ndarray, lb: np.ndarray, ub: np.ndarray,
+        amps: dict[str, float] | None = None,
+    ) -> None:
+        """Write share seeds and bounds into full-length p0, lb, ub (in place).
+
+        Parameters
+        ----------
+        p0, lb, ub : np.ndarray
+            Full-length seed and bound vectors, as built for fluxes.
+        amps : dict of str to float, optional
+            Fluxes from an earlier fit; a member's seed becomes
+            ``amps[member] / amps[anchor]`` (clipped into its bounds)
+            when both are present and the anchor flux is positive.
+        """
+        bounds = self.share_params()
+        for kind, d, s, _, _ in self.pre_ops():
+            if kind != 0:
+                continue
+            lo, hi, seed = bounds[d]
+            if amps:
+                m, a = self.line_names[d], self.line_names[s]
+                if amps.get(a, 0.0) > 0 and m in amps and np.isfinite(amps[m]):
+                    eps = 1e-6 * (hi - lo)
+                    seed = float(np.clip(amps[m] / amps[a], lo + eps, hi - eps))
+            p0[d], lb[d], ub[d] = seed, lo, hi
+
+    def pre_ops(self) -> list[tuple[int, int, int, float, float]]:
+        """Operations applied before :meth:`tying_ops`, on free parameters only.
+
+        Returns
+        -------
+        list of (int, int, int, float, float)
+            ``(kind, dst, src, a, b)``.  Kind 0, a bounded share:
+            ``p[dst] = p[dst] * p[src]`` (share times anchor flux).  Kind 1,
+            a width fixed in velocity: ``p[dst] = sqrt((a * p[src])**2 + b)``
+            with ``src`` the line's centroid, ``a = sigma_v / c`` and
+            ``b = sigma_inst**2``.
+        """
+        from .multiplets import ALL_MULTIPLETS, C_KMS, WIDTH_TIE_SINGLES
+
+        nL = len(self.line_names)
+        idx = {n: i for i, n in enumerate(self.line_names)}
+        si = self.sigma_inst_A or {}
+        ops: list[tuple[int, int, int, float, float]] = []
+        for m, _, free in self._multiplet_plan():
+            for n in free:
+                ops.append((0, idx[n], idx[m.anchor], 0.0, 0.0))
+        ties = self.multiplet_width_ties or {}
+        targets = [(g, ALL_MULTIPLETS[g].anchor) for g in self.optical_multiplets or ()]
+        targets += [(g, n) for g, ns in WIDTH_TIE_SINGLES.items() for n in ns]
+        for g, n in targets:
+            ref = ties.get(g)
+            if n in idx and ref is not None and not isinstance(ref, str):
+                ops.append((1, 2 * nL + idx[n], nL + idx[n], float(ref) / C_KMS,
+                            float(si.get(n, 0.0)) ** 2))
+        return ops
+
+    def _multiplet_ops(self, idx, amp, cen, wid, lam_ratio) -> list[tuple[int, int, float]]:
+        """Tying operations of the optical multiplets and their width ties."""
+        from .multiplets import WIDTH_TIE_SINGLES
+
+        ties = self.multiplet_width_ties or {}
+        plan = self._multiplet_plan()
+
+        # Widths tied to a reference line: anchors (and He II).  Ordered so a
+        # reference that is itself tied is set first.
+        pending = [(m.anchor, ties.get(m.key)) for m, _, _ in plan]
+        pending += [(n, ties.get(g)) for g, ns in WIDTH_TIE_SINGLES.items() for n in ns]
+        pending = [(n, r) for n, r in pending
+                   if n in idx and isinstance(r, str) and r in idx and r != n]
+        ops: list[tuple[int, int, float]] = []
+        while pending:
+            dsts = {n for n, _ in pending}
+            ready = [(n, r) for n, r in pending if r not in dsts]
+            if not ready:
+                raise ValueError(f"tie_multiplet_width_to forms a cycle: {pending}")
+            for n, r in ready:
+                ops.append((wid(n), wid(r), lam_ratio(n, r)))
+            pending = [p for p in pending if p not in ready]
+
+        for m, fixed, _ in plan:
+            for n, share in fixed.items():
+                ops.append((amp(n), amp(m.anchor), share))
+            for n in m.shares:
+                if n in idx:
+                    r = lam_ratio(n, m.anchor)
+                    ops.append((cen(n), cen(m.anchor), r))
+                    ops.append((wid(n), wid(m.anchor), r))
+        return ops
 
     def tying_ops(self) -> list[tuple[int, int, float]]:
         """Ordered tying operations: the single source of truth for every tie.
@@ -337,6 +498,10 @@ class ConstraintSet:
             if "H8" in idx and "H9" in idx:
                 ops.append((amp("H8"), amp("H9"), H8_H9_RATIO))
 
+        # --- Optical multiplets (last: a width reference may be tied above) ---
+        if self.optical_multiplets:
+            ops += self._multiplet_ops(idx, amp, cen, wid, lam_ratio)
+
         _check_op_order(ops)
         return ops
 
@@ -354,6 +519,8 @@ class ConstraintSet:
             Constrained parameter vector.
         """
         p = np.array(params, dtype=float, copy=True)
+        for kind, dst, src, a, b in self.pre_ops():
+            p[dst] = p[dst] * p[src] if kind == 0 else sqrt((a * p[src]) ** 2 + b)
         for dst, src, ratio, a_src, a_dst in self.tying_ops_full():
             p[dst] = tied_width(p[src], ratio, a_src, a_dst) if a_src > 0 else p[src] * ratio
         return p
@@ -395,6 +562,9 @@ class ConstraintSet:
         free = np.ones(3 * len(self.line_names), dtype=bool)
         for dst, _, _ in self.tying_ops():
             free[dst] = False
+        for kind, dst, _, _, _ in self.pre_ops():
+            if kind == 1:
+                free[dst] = False
         return free
 
     def expand_free_to_full(self, p_free: np.ndarray) -> np.ndarray:

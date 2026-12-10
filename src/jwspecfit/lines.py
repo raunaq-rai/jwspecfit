@@ -112,7 +112,29 @@ REST_LINES_A: dict[str, float] = {
     "ArIV_4713": 4712.57819671,   
     "FeII_4732": 4732.76354118,   
     "ArIV_4741": 4741.44584045,   
-
+    # WR-bump multiplet members and companions (optical_multiplets).  Vacuum
+    # wavelengths from the NIST air values via Morton (2000); the anchors
+    # NIII_4642, CIII_4650 and FeIII_4660 are the existing keys above.
+    "NV_4605": 4605.02,            # N V 3s 2S - 3p 2P3/2; air 4603.73
+    "NV_4621": 4621.27,            # N V 3s 2S - 3p 2P1/2; air 4619.98
+    "NIII_4635": 4635.44,          # N III 3p 2P1/2 - 3d 2D3/2; air 4634.14
+    "NIII_4643": 4643.15,          # N III 3p 2P3/2 - 3d 2D3/2; air 4641.85
+    "CIII_4649": 4648.72,          # C III 3s 3S - 3p 3P2; air 4647.42
+    "CIII_4653": 4652.77,          # C III 3s 3S - 3p 3P0; air 4651.47
+    "FeIII_4735": 4735.25,         # [Fe III]; air 4733.93
+    "FeIII_4756": 4756.02,         # [Fe III]; air 4754.69
+    "FeIII_4771": 4770.76,         # [Fe III]; air 4769.43
+    "HeII_5413": 5413.02,          # He II 10-4; air 5411.52
+    "CIII_5698": 5697.50,          # C III (WC stars); air 5695.92
+    # O II V1 recombination multiplet (optional contaminant group "OII").
+    "OII_4640": 4640.16,           # air 4638.86
+    "OII_4643": 4643.11,           # air 4641.81
+    "OII_4650": 4650.43,           # air 4649.13 (strongest)
+    "OII_4652": 4652.14,           # air 4650.84
+    "OII_4663": 4662.94,           # air 4661.63
+    "OII_4675": 4675.04,           # air 4673.73
+    "OII_4678": 4677.55,           # air 4676.24
+    "OII_4698": 4697.66,           # air 4696.35
 }
 
 # ---------------------------------------------------------------------------

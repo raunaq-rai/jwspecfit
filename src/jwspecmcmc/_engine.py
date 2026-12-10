@@ -174,6 +174,9 @@ def _fit_lines_mcmc(
     fix_blended_ratios: bool = False,
     continuum: np.ndarray | None = None,
     continuum_err: np.ndarray | None = None,
+    optical_multiplets: bool | list[str] = False,
+    niii_optical_ratio_mode: str = "lte",
+    tie_multiplet_width_to: str | float | dict | None = None,
 ) -> MCMCResult:
     """Fit emission lines using MCMC sampling.
 
@@ -255,11 +258,25 @@ def _fit_lines_mcmc(
     continuum_err : np.ndarray, optional
         1-sigma uncertainty of ``continuum`` (µJy), propagated into the
         equivalent widths.  Zero if omitted.
+    optical_multiplets : bool or list of str
+        Fit the WR-bump multiplets (N III, C III, C IV, N V, [Fe III]; O II
+        on request) with one flux, one velocity and one width each, as in
+        :func:`jwspecfit.fitter.fit_lines`.  Results in ``.multiplets``.
+    niii_optical_ratio_mode : {"lte", "free"}
+        N III 4634/4641 fixed at 5/9 or free in [0, 0.56] (Bowen).
+    tie_multiplet_width_to : str, float, dict or None
+        Tie the multiplet (and He II) intrinsic width to a line, or fix it
+        in km/s; ``None`` leaves it free.
 
     Returns
     -------
     MCMCResult
     """
+    from jwspecfit import multiplets as _mp
+
+    _mp_keys = _mp.resolve_optical_multiplets(optical_multiplets)
+    _mp.validate_niii_mode(niii_optical_ratio_mode)
+    _mp_ties = _mp.resolve_width_ties(tie_multiplet_width_to, _mp_keys)
     lines = canonical_line_names(lines)
     if continuum is not None:
         continuum = np.asarray(continuum, dtype=float)
@@ -332,6 +349,11 @@ def _fit_lines_mcmc(
         )
     else:
         line_names = list(lines)
+    if _mp_keys:
+        line_names = _mp.add_multiplet_lines(
+            line_names, _mp_keys, z, spec.wave_um.min(), spec.wave_um.max(),
+            only_listed=lines is not None,
+        )
 
     if len(line_names) == 0:
         raise ValueError(f"No observable lines for z={z:.4f} in wavelength range.")
@@ -402,7 +424,8 @@ def _fit_lines_mcmc(
     if len(_kept) < len(line_names):
         logger.info("Kept %d / %d lines after gap filtering.", len(_kept), len(line_names))
         line_names = _kept
-        nL = len(line_names)
+    line_names = _mp.drop_orphans(line_names, _mp_keys)
+    nL = len(line_names)
 
     if nL == 0:
         raise ValueError("All lines fall in detector gaps — nothing to fit.")
@@ -476,6 +499,7 @@ def _fit_lines_mcmc(
                         "Blended: %s–%s (sep=%.1f Å < %.1f×σ_inst=%.1f Å) → fixing ratio",
                         pri, sec, sep, _BLEND_THRESHOLD, _BLEND_THRESHOLD * sig_at_line,
                     )
+    _blended |= _mp.blended_members(line_names, _mp_keys, z, spec.wave_A, sig_inst)
 
     constraints = ConstraintSet(
         line_names, tie_balmer_to_oiii=tie_balmer_to_oiii,
@@ -488,7 +512,11 @@ def _fit_lines_mcmc(
             np.array([REST_LINES_A[n] * (1.0 + z) * 1e-4 for n in line_names]),
             grating=grating, R=R,
         ).tolist())),
+        optical_multiplets=_mp_keys or None,
+        niii_optical_ratio_mode=niii_optical_ratio_mode,
+        multiplet_width_ties=_mp_ties or None,
     )
+    _mp.warn_missing_width_refs(_mp_ties, line_names, _mp_keys)
 
     p0 = np.zeros(3 * nL)
     lb = np.zeros(3 * nL)
@@ -545,10 +573,12 @@ def _fit_lines_mcmc(
         # centroid against their own narrow counterpart.  Mirrors the
         # same fix in jwspecfit.fitter._fit_one_window.
         own_rest = REST_LINES_A[name]
+        _own_mp = _mp.partners(name, _mp_keys)
         other_obs = [
             REST_LINES_A[n] * (1.0 + z)
             for j, n in enumerate(line_names)
             if j != i and "BROAD" not in n and REST_LINES_A[n] != own_rest
+            and n not in _own_mp
         ]
         if other_obs:
             min_sep = min(abs(lam_obs_A - o) for o in other_obs)
@@ -596,6 +626,9 @@ def _fit_lines_mcmc(
         lb[2 * nL + i] = sig_lo
         ub[2 * nL + i] = sig_hi
 
+    # Bounded multiplet shares: these parameters hold F / F(anchor).
+    constraints.seed_shares(p0, lb, ub)
+
     free_mask = constraints.free_mask()
     p0_free = p0[free_mask]
     lb_free = lb[free_mask]
@@ -637,6 +670,9 @@ def _fit_lines_mcmc(
             moving_average=moving_average,
             sigma_factor=sigma_factor,
             continuum=continuum,
+            optical_multiplets=_mp_keys,
+            niii_optical_ratio_mode=niii_optical_ratio_mode,
+            tie_multiplet_width_to=tie_multiplet_width_to,
         )
         if mle_result.success:
             # Map MLE params back by line name — the MLE fit may have
@@ -652,6 +688,10 @@ def _fit_lines_mcmc(
                     p0[i] = mle_result.params[j]                       # amplitude
                     p0[nL + i] = mle_result.params[nL_mle + j]         # centroid
                     p0[2 * nL + i] = mle_result.params[2 * nL_mle + j] # sigma
+            # Shares, not fluxes, for bounded multiplet members.
+            constraints.seed_shares(p0, lb, ub, amps={
+                n: mle_result.lines[n].flux for n in line_names if n in mle_result.lines
+            })
             p0_free = p0[free_mask]
             # Re-append Lyα with MLE values if available.
             if _lya_params is not None:
@@ -1092,6 +1132,9 @@ def _fit_with_broad_mcmc(
     niv_doublet_ratio: float | None = None,
     ciii_doublet_ratio: float | None = None,
     fix_blended_ratios: bool = False,
+    optical_multiplets: bool | list[str] = False,
+    niii_optical_ratio_mode: str = "lte",
+    tie_multiplet_width_to: str | float | dict | None = None,
 ) -> MCMCBroadFitResult:
     """Fit emission lines with BIC-based broad selection, then MCMC.
 
@@ -1216,6 +1259,9 @@ def _fit_with_broad_mcmc(
         centroid_overrides=centroid_overrides,
         niv_doublet_ratio=niv_doublet_ratio,
         ciii_doublet_ratio=ciii_doublet_ratio,
+        optical_multiplets=optical_multiplets,
+        niii_optical_ratio_mode=niii_optical_ratio_mode,
+        tie_multiplet_width_to=tie_multiplet_width_to,
     )
 
     selected_model = bic_result.selected_model
@@ -1267,6 +1313,9 @@ def _fit_with_broad_mcmc(
         niv_doublet_ratio=niv_doublet_ratio,
         ciii_doublet_ratio=ciii_doublet_ratio,
         fix_blended_ratios=fix_blended_ratios,
+        optical_multiplets=optical_multiplets,
+        niii_optical_ratio_mode=niii_optical_ratio_mode,
+        tie_multiplet_width_to=tie_multiplet_width_to,
     )
 
     return MCMCBroadFitResult(

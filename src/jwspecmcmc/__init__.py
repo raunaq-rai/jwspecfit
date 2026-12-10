@@ -113,6 +113,9 @@ def fit_lines(
     fix_blended_ratios: bool = False,
     continuum: np.ndarray | None = None,
     continuum_err: np.ndarray | None = None,
+    optical_multiplets: bool | list[str] = False,
+    niii_optical_ratio_mode: str = "lte",
+    tie_multiplet_width_to: str | float | dict | None = None,
 ) -> MCMCResult | MCMCBroadFitResult:
     """Fit emission lines using MCMC sampling.
 
@@ -279,6 +282,16 @@ def fit_lines(
         (kinematics stay tied); fix the ratio only when you judge the
         doublet unresolved.
         Narrow-only fits.
+    optical_multiplets : bool or list of str
+        Fit the WR-bump multiplets (N III, C III, C IV, N V, [Fe III]; O II
+        on request) with one flux, one velocity and one width each; see
+        :func:`jwspecfit.fitter.fit_lines`.  Results in ``.multiplets``,
+        with the total-flux posterior.
+    niii_optical_ratio_mode : {"lte", "free"}
+        N III 4634/4641 fixed at 5/9 or free in [0, 0.56] (Bowen).
+    tie_multiplet_width_to : str, float, dict or None
+        Tie the multiplet (and He II) intrinsic width to a line, or fix it
+        in km/s; ``None`` leaves it free.
     sigma_overrides : dict, optional
         Per-line width bounds ``{line_name: (sigma_lo, sigma_hi)}`` in
         Angstrom, overriding the automatic grating-based bounds.
@@ -351,6 +364,9 @@ def fit_lines(
             centroid_overrides=centroid_overrides,
             niv_doublet_ratio=niv_doublet_ratio,
             ciii_doublet_ratio=ciii_doublet_ratio,
+            optical_multiplets=optical_multiplets,
+            niii_optical_ratio_mode=niii_optical_ratio_mode,
+            tie_multiplet_width_to=tie_multiplet_width_to,
             fix_blended_ratios=fix_blended_ratios,
             continuum=continuum,
             continuum_err=continuum_err,
@@ -406,6 +422,9 @@ def fit_lines(
         centroid_overrides=centroid_overrides,
         niv_doublet_ratio=niv_doublet_ratio,
         ciii_doublet_ratio=ciii_doublet_ratio,
+        optical_multiplets=optical_multiplets,
+        niii_optical_ratio_mode=niii_optical_ratio_mode,
+        tie_multiplet_width_to=tie_multiplet_width_to,
     )
 
 
@@ -457,6 +476,9 @@ def fit_with_broad(
     niv_doublet_ratio: float | None = None,
     ciii_doublet_ratio: float | None = None,
     fix_blended_ratios: bool = False,
+    optical_multiplets: bool | list[str] = False,
+    niii_optical_ratio_mode: str = "lte",
+    tie_multiplet_width_to: str | float | dict | None = None,
 ) -> MCMCBroadFitResult:
     """Fit emission lines with BIC-based broad selection, then MCMC.
 
@@ -536,6 +558,16 @@ def fit_with_broad(
     fix_blended_ratios : bool
         Fix the flux ratio of UV doublets closer than two FWHM (default
         ``False``: both amplitudes free).
+    optical_multiplets : bool or list of str
+        Fit the WR-bump multiplets (N III, C III, C IV, N V, [Fe III]; O II
+        on request) with one flux, one velocity and one width each; see
+        :func:`jwspecfit.fitter.fit_lines`.  Results in ``.multiplets``,
+        with the total-flux posterior.
+    niii_optical_ratio_mode : {"lte", "free"}
+        N III 4634/4641 fixed at 5/9 or free in [0, 0.56] (Bowen).
+    tie_multiplet_width_to : str, float, dict or None
+        Tie the multiplet (and He II) intrinsic width to a line, or fix it
+        in km/s; ``None`` leaves it free.
 
     Returns
     -------
@@ -586,6 +618,9 @@ def fit_with_broad(
         centroid_overrides=centroid_overrides,
         niv_doublet_ratio=niv_doublet_ratio,
         ciii_doublet_ratio=ciii_doublet_ratio,
+        optical_multiplets=optical_multiplets,
+        niii_optical_ratio_mode=niii_optical_ratio_mode,
+        tie_multiplet_width_to=tie_multiplet_width_to,
         fix_blended_ratios=fix_blended_ratios,
     )
 

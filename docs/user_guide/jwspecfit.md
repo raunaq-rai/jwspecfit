@@ -233,6 +233,63 @@ uv_lines = [
 result = jwspecfit.fit_lines(spec, z=6.0, lines=uv_lines)
 ```
 
+## Wolf-Rayet bump multiplets
+
+The blue (4600–4700 Å) and red (5800 Å) WR bumps are blends of
+multiplets. Fitted as one Gaussian, N III 4634/4641/4642 (7.7 Å,
+~500 km/s) either soaks the outlying members into its width (an
+unresolved blend at R ≈ 1000 comes out with σ_int ≈ 200 km/s) or, once
+resolved, loses their flux. `optical_multiplets=` fits each multiplet with
+one free flux (on its anchor), one velocity (laboratory spacing fixed) and
+one intrinsic σ_v (each member keeps its own instrumental width), with
+fixed or bounded flux shares:
+
+| Key | Members (anchor first) | Shares | Source |
+|---|---|---|---|
+| `"NIII"` | NIII_4642, NIII_4635, NIII_4643 | 1, 5/9, 1/9 | LS, optically thin (²P°–²D, 9:5:1) |
+| `"CIII"` | CIII_4650, CIII_4649, CIII_4653 | 1, 5/3, 1/3 | LS, optically thin (³S–³P°, 3:5:1) |
+| `"CIV"` | CIV_5803, CIV_5814 | 1, 0.5 | LS, optically thin; free in [0, 1.5] when resolved |
+| `"NV"` | NV_4605, NV_4621 | 1, 0.5 | as C IV |
+| `"FeIII"` | FeIII_4660, _4702, _4735, _4756, _4771 | 1, 0.30, 0.10, 0.19, 0.10 (±30 %) | PyNeb, T_e = 1.5×10⁴ K, n_e ≤ 10³ cm⁻³ |
+| `"OII"` (opt-in only) | OII_4650 + 7 V1 members | free in [0, 2] | density-dependent (Storey et al.) |
+
+`True` turns on the first five; a list picks any, including `"OII"`. With
+the automatic line list, every multiplet whose anchor lies in the spectrum
+is added; with an explicit `lines=` list, only those it already names (any
+member will do) are completed; `"FeIII"` drops `FeII_4732`, which is most likely
+[Fe III] 4733.9 misidentified. A resolvable doublet (C IV, N V) has its
+share fixed only when its members are closer than 2 FWHM.
+
+```python
+res = jwspecfit.fit_lines(spec, z=3.0, R=1000, optical_multiplets=True)
+m = res.multiplets["NIII"]
+m.flux, m.flux_err          # total flux of the members
+m.member_fluxes, m.shares   # per member, and F / F(anchor)
+m.velocity_kms              # shared velocity offset
+m.sigma_obs_kms, m.sigma_intrinsic_kms
+```
+
+**Bowen fluorescence.** Pumping populates 3d ²D₅/₂ (the upper level of
+4641) and lowers 4634/4641 below its LS value. With
+`niii_optical_ratio_mode="free"` that share is free in [0, 0.56]; 4642
+stays at 1/9.
+
+**Width ties.** Whether N III, C III and He II are broader than the
+nebular lines is a science question, so the width is free by default.
+`tie_multiplet_width_to="ArIV_4741"` gives every multiplet (and He II
+4686/5411) the intrinsic σ_v of [Ar IV] 4741; a float fixes σ_v in km/s;
+a dict sets each group on its own, e.g.
+`{"NIII": "ArIV_4741", "HeII": None}`.
+
+[Ar IV] 4711 + He I 4713 stays one feature, `ArIV_4713`; jwspecabund
+removes the He I part. For reference, PyNeb gives [Ar IV] 4711/4740 =
+1.37, 1.25, 0.70, 0.22 at n_e = 10², 10³, 10⁴, 10⁵ cm⁻³ (T_e = 1.5×10⁴ K).
+
+The same arguments work in `fit_with_broad` and `jwspecmcmc.fit_lines`.
+There, `res.multiplets[...]` also carries `flux_posterior` (the member
+posteriors summed sample by sample) and 68 % errors on the velocity and
+intrinsic width.
+
 ## DLA fitting
 
 `jwspecfit.fit_NHI` performs a **joint Bayesian fit of the local DLA

@@ -187,6 +187,11 @@ class BroadFitResult:
         return self.best_fit.lines
 
     @property
+    def multiplets(self) -> dict:
+        """Optical multiplets (delegates to ``best_fit.multiplets``)."""
+        return self.best_fit.multiplets
+
+    @property
     def params(self) -> np.ndarray:
         """Best-fit parameter vector."""
         return self.best_fit.params
@@ -430,6 +435,7 @@ def _bic_bootstrap_single(
     balmer_broad_lines: list[str] | None = None,
     tie_balmer_to_oiii: bool = True,
     fix_blended_ratios: bool = False,
+    multiplet_kw: dict | None = None,
 ) -> dict[str, float]:
     """Run one BIC bootstrap iteration for all model variants.
 
@@ -498,6 +504,7 @@ def _bic_bootstrap_single(
                 balmer_broad_lines=balmer_broad_lines,
                 fix_blended_ratios=fix_blended_ratios,
                 tie_balmer_to_oiii=tie_balmer_to_oiii,
+                multiplet_kw=multiplet_kw,
             )
         except (ValueError, RuntimeError):
             results[variant] = np.nan
@@ -553,6 +560,7 @@ def _bic_bootstrap_single(
                     balmer_broad_lines=balmer_broad_lines,
                     fix_blended_ratios=fix_blended_ratios,
                     tie_balmer_to_oiii=tie_balmer_to_oiii,
+                    multiplet_kw=multiplet_kw,
                 )
             except (ValueError, RuntimeError):
                 results[variant] = np.nan
@@ -604,6 +612,7 @@ def _bic_bootstrap_single(
                     balmer_broad_lines=balmer_broad_lines,
                     fix_blended_ratios=fix_blended_ratios,
                     tie_balmer_to_oiii=tie_balmer_to_oiii,
+                    multiplet_kw=multiplet_kw,
                 )
             except (ValueError, RuntimeError):
                 results[variant] = np.nan
@@ -976,6 +985,7 @@ def _fit_model_variant(
     balmer_broad_lines: list[str] | None = None,
     tie_balmer_to_oiii: bool = True,
     fix_blended_ratios: bool = False,
+    multiplet_kw: dict | None = None,
 ) -> tuple[FitResult, float]:
     """Fit a specific model variant and return (FitResult, BIC).
 
@@ -993,6 +1003,9 @@ def _fit_model_variant(
     narrow_fit : FitResult or None
         Narrow-only fit results used to seed narrow line parameters
         when fitting broad variants.
+    multiplet_kw : dict, optional
+        ``optical_multiplets``, ``niii_optical_ratio_mode`` and
+        ``tie_multiplet_width_to`` for :func:`~jwspecfit.fitter.fit_lines`.
 
     Returns
     -------
@@ -1040,6 +1053,7 @@ def _fit_model_variant(
         ciii_doublet_ratio=ciii_doublet_ratio,
         continuum=continuum, fix_blended_ratios=fix_blended_ratios,
         tie_balmer_to_oiii=tie_balmer_to_oiii,
+        **(multiplet_kw or {}),
         _label=variant_label, _p0_hint=p0_hint,
     )
 
@@ -1096,6 +1110,9 @@ def fit_with_broad(
     lya_break: bool = False,
     tie_balmer_to_oiii: bool = True,
     fix_blended_ratios: bool = False,
+    optical_multiplets: bool | list[str] = False,
+    niii_optical_ratio_mode: str = "lte",
+    tie_multiplet_width_to: str | float | dict | None = None,
     seed: int | None = 42,
     _print_R: bool = True,
 ) -> BroadFitResult:
@@ -1207,6 +1224,9 @@ def fit_with_broad(
     fix_blended_ratios : bool
         Fix the flux ratio of UV doublets closer than two FWHM (default
         ``False``), as in :func:`jwspecfit.fitter.fit_lines`.
+    optical_multiplets, niii_optical_ratio_mode, tie_multiplet_width_to
+        WR-bump multiplet fitting, as in :func:`jwspecfit.fitter.fit_lines`;
+        applies to every model compared.
     seed : int or None
         Seed of the BIC bootstrap noise (default 42), so a rerun selects
         the same model.  ``None`` draws fresh noise each call.
@@ -1263,6 +1283,17 @@ def fit_with_broad(
         )
     else:
         narrow_lines = list(lines)
+    from .multiplets import add_multiplet_lines, resolve_optical_multiplets
+
+    multiplet_kw = dict(
+        optical_multiplets=optical_multiplets,
+        niii_optical_ratio_mode=niii_optical_ratio_mode,
+        tie_multiplet_width_to=tie_multiplet_width_to,
+    )
+    narrow_lines = add_multiplet_lines(
+        narrow_lines, resolve_optical_multiplets(optical_multiplets), z,
+        spectrum.wave_um.min(), spectrum.wave_um.max(), only_listed=lines is not None,
+    )
 
     # Continuum, shared by every model variant (passed to each fit, so all
     # models are compared on the same continuum).
@@ -1285,6 +1316,7 @@ def fit_with_broad(
         balmer_broad_lines=balmer_broad_lines,
         fix_blended_ratios=fix_blended_ratios,
         tie_balmer_to_oiii=tie_balmer_to_oiii,
+        multiplet_kw=multiplet_kw,
     )
     stage_kw = dict(
         n_boot_bic=n_boot_bic, n_jobs=n_jobs, rng=bic_rng, bic_delta=bic_delta,
@@ -1305,6 +1337,7 @@ def fit_with_broad(
         ciii_doublet_ratio=ciii_doublet_ratio,
         fix_blended_ratios=fix_blended_ratios,
         tie_balmer_to_oiii=tie_balmer_to_oiii,
+        multiplet_kw=multiplet_kw,
     )
 
     bic_b1 = np.nan
@@ -1332,6 +1365,7 @@ def fit_with_broad(
                 ciii_doublet_ratio=ciii_doublet_ratio,
                 fix_blended_ratios=fix_blended_ratios,
                 tie_balmer_to_oiii=tie_balmer_to_oiii,
+                multiplet_kw=multiplet_kw,
             )
             all_fits["narrow"] = fit_narrow
         return BroadFitResult(
@@ -1401,6 +1435,7 @@ def fit_with_broad(
                 balmer_broad_lines=balmer_broad_lines,
                 fix_blended_ratios=fix_blended_ratios,
                 tie_balmer_to_oiii=tie_balmer_to_oiii,
+                multiplet_kw=multiplet_kw,
             )
             for i in range(n_boot_bic)
         )
@@ -1439,6 +1474,7 @@ def fit_with_broad(
                     balmer_broad_lines=balmer_broad_lines,
                     fix_blended_ratios=fix_blended_ratios,
                     tie_balmer_to_oiii=tie_balmer_to_oiii,
+                    multiplet_kw=multiplet_kw,
                 )
             for variant, fut in futures.items():
                 fit_v, _ = fut.result()
@@ -1462,6 +1498,7 @@ def fit_with_broad(
                     balmer_broad_lines=balmer_broad_lines,
                     fix_blended_ratios=fix_blended_ratios,
                     tie_balmer_to_oiii=tie_balmer_to_oiii,
+                    multiplet_kw=multiplet_kw,
                 )
                 bic_futures[variant] = fut
 
@@ -1622,6 +1659,7 @@ def fit_with_broad(
                         balmer_broad_lines=balmer_broad_lines,
                         fix_blended_ratios=fix_blended_ratios,
                         tie_balmer_to_oiii=tie_balmer_to_oiii,
+                        multiplet_kw=multiplet_kw,
                     )
                     for i in range(n_boot_bic)
                 )
@@ -1658,6 +1696,7 @@ def fit_with_broad(
                             balmer_broad_lines=balmer_broad_lines,
                             fix_blended_ratios=fix_blended_ratios,
                             tie_balmer_to_oiii=tie_balmer_to_oiii,
+                            multiplet_kw=multiplet_kw,
                         )
                     except (ValueError, RuntimeError):
                         bic_oiii[v] = float("nan")
@@ -1759,6 +1798,7 @@ def fit_with_broad(
                         balmer_broad_lines=balmer_broad_lines,
                         fix_blended_ratios=fix_blended_ratios,
                         tie_balmer_to_oiii=tie_balmer_to_oiii,
+                        multiplet_kw=multiplet_kw,
                     )
                     for i in range(n_boot_bic)
                 )
@@ -1795,6 +1835,7 @@ def fit_with_broad(
                             balmer_broad_lines=balmer_broad_lines,
                             fix_blended_ratios=fix_blended_ratios,
                             tie_balmer_to_oiii=tie_balmer_to_oiii,
+                            multiplet_kw=multiplet_kw,
                         )
                     except (ValueError, RuntimeError):
                         bic_hei[v] = float("nan")
@@ -1879,6 +1920,7 @@ def fit_with_broad(
             balmer_broad_lines=balmer_broad_lines,
             fix_blended_ratios=fix_blended_ratios,
             tie_balmer_to_oiii=tie_balmer_to_oiii,
+            multiplet_kw=multiplet_kw,
         )
         all_fits[selected_key] = best_fit
     elif any_broad_sel and selected_key not in all_fits:
@@ -1903,6 +1945,7 @@ def fit_with_broad(
             balmer_broad_lines=balmer_broad_lines,
             fix_blended_ratios=fix_blended_ratios,
             tie_balmer_to_oiii=tie_balmer_to_oiii,
+            multiplet_kw=multiplet_kw,
         )
         all_fits[selected_key] = best_fit
 

@@ -4,6 +4,32 @@ This project does not yet follow a formal release schedule. Key
 additions are listed below in reverse chronological order. Commit
 history on GitHub is the authoritative source.
 
+## Unreleased
+
+### Wolf-Rayet bump multiplets
+
+- New `optical_multiplets=` in `jwspecfit.fit_lines`, `fit_with_broad`
+  and `jwspecmcmc.fit_lines` (default `False`: results unchanged). N III
+  4634/4641/4642, C III 4647/4650/4651, C IV 5801/5812, N V 4604/4620 and
+  [Fe III] 4658–4769 are each fitted with one free flux, one velocity and
+  one intrinsic width, with flux shares fixed at their optically thin LS
+  values (PyNeb for [Fe III], ±30 %). The O II V1 multiplet is an opt-in
+  contaminant group (`"OII"`) with free shares. Results are in
+  `.multiplets`: total and member fluxes, shares, velocity, and observed,
+  instrumental and intrinsic width (with posteriors in jwspecmcmc).
+- A single Gaussian on N III 4640 is biased: on an unresolved R = 1000
+  blend it reports σ_int ≈ 200 km/s for lines with none, and at
+  R = 2700 it misses 4634's third of the flux.
+- `niii_optical_ratio_mode="free"` frees 4634/4641 in [0, 0.56] for
+  Bowen fluorescence.
+- `tie_multiplet_width_to=` ties the multiplet (and He II) intrinsic
+  width to a reference line, fixes it in km/s, or (default) leaves it free.
+- New line keys: `NV_4605`, `NV_4621`, `NIII_4635`, `NIII_4643`,
+  `CIII_4649`, `CIII_4653`, `FeIII_4735`, `FeIII_4756`, `FeIII_4771`,
+  `HeII_5413`, `CIII_5698` and the O II V1 members `OII_4640`–`OII_4698`.
+  `plot_fit` and `plot_fit_interactive` label members by ion and air
+  wavelength ("N III 4634").
+
 ## 1.2.3 — 2026-12-10
 
 ### Extraction aperture readable per grating

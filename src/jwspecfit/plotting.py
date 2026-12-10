@@ -67,6 +67,13 @@ _DEFAULT_MARKER_LABELS: dict[str, str] = {
 }
 
 
+def _line_display_name(name: str) -> str:
+    """Plot label of a fitted line; multiplet members get their ion label."""
+    from .multiplets import display_name
+
+    return display_name(name)
+
+
 def _build_exclude_mask(
     wave_A: np.ndarray,
     exclude_wave_A: list[tuple[float, float]] | None,
@@ -409,7 +416,7 @@ def plot_fit(
                 else:
                     x_label = centroid_A * 1e-4
                 y_label = comp_plot[np.argmin(np.abs(spec.wave_A - centroid_obs_A))]
-                display_name = name.replace("abs_", "").replace("_", " ")
+                display_name = _line_display_name(name)
                 # Absorption labels below the trough; emission labels above.
                 y_offset = -10 if is_abs else 8
                 va = "top" if is_abs else "baseline"
@@ -1711,7 +1718,7 @@ def plot_fit_interactive(
 
             is_broad = "BROAD" in name
             colour = _component_colour(name, is_abs)
-            display_name = name.replace("abs_", "").replace("_", " ")
+            display_name = _line_display_name(name)
             dash = "dot" if is_broad else "solid"
 
             # Uncertainty shading (±1σ).
@@ -1880,7 +1887,7 @@ def plot_fit_interactive(
             for (name, x_peak, y_peak, colour, _is_abs), row in zip(
                 labels_sorted, rows,
             ):
-                display_name = name.replace("abs_", "").replace("_", " ")
+                display_name = _line_display_name(name)
                 is_broad = "BROAD" in name
                 if "rgba" in colour:
                     ann_colour = colour.rsplit(",", 1)[0] + ",1.0)"

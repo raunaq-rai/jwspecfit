@@ -318,7 +318,27 @@ class MCMCResult:
             constraints=self.constraints,
             success=True,
             lya_params=self.lya_params,
+            multiplet_flux_err={
+                k: 0.5 * (m.flux_err[0] + m.flux_err[1])
+                for k, m in self.multiplets.items()
+            },
         )
+
+    @property
+    def multiplets(self) -> dict:
+        """Fitted optical multiplets (``optical_multiplets=``), keyed by name.
+
+        The total flux is summarised from its posterior (the member flux
+        posteriors summed sample by sample); the velocity and intrinsic
+        width carry 68% half-widths.
+
+        Returns
+        -------
+        dict of str to :class:`jwspecfit.multiplets.MultipletResult`
+        """
+        from jwspecfit.multiplets import summarise_multiplets
+
+        return summarise_multiplets(self)
 
     def doublet_flux_posterior(
         self,
@@ -655,6 +675,11 @@ class MCMCBroadFitResult:
     def params(self) -> np.ndarray:
         """Median posterior in the full parameter space."""
         return self.mcmc_result.params
+
+    @property
+    def multiplets(self) -> dict:
+        """Fitted optical multiplets; see :attr:`MCMCResult.multiplets`."""
+        return self.mcmc_result.multiplets
 
     @property
     def model_flux(self) -> np.ndarray:

@@ -222,6 +222,9 @@ def fit_lines(
     niv_doublet_ratio: float | None = None,
     ciii_doublet_ratio: float | None = None,
     fix_blended_ratios: bool = False,
+    optical_multiplets: bool | list[str] = False,
+    niii_optical_ratio_mode: str = "lte",
+    tie_multiplet_width_to: str | float | dict | None = None,
 ) -> FitResult | BroadFitResult:
     """Fit emission lines in a spectrum.
 
@@ -332,6 +335,16 @@ def fit_lines(
         (kinematics stay tied); fix the ratio only when you judge the
         doublet unresolved.
         Narrow-only fits.
+    optical_multiplets : bool or list of str
+        Fit the WR-bump multiplets (N III, C III, C IV, N V, [Fe III]; O II
+        on request) with one flux, one velocity and one width each.  See
+        :func:`jwspecfit.fitter.fit_lines`; results in ``.multiplets``.
+    niii_optical_ratio_mode : {"lte", "free"}
+        N III 4634/4641 fixed at 5/9 (``"lte"``) or free in [0, 0.56]
+        (``"free"``, Bowen fluorescence).
+    tie_multiplet_width_to : str, float, dict or None
+        Tie the multiplet (and He II) intrinsic width to a line, or fix it
+        in km/s; ``None`` leaves it free.
 
     Returns
     -------
@@ -409,6 +422,9 @@ def fit_lines(
                     lya_break=lya_break,
                     niv_doublet_ratio=niv_doublet_ratio,
                     ciii_doublet_ratio=ciii_doublet_ratio,
+                    optical_multiplets=optical_multiplets,
+                    niii_optical_ratio_mode=niii_optical_ratio_mode,
+                    tie_multiplet_width_to=tie_multiplet_width_to,
                     fix_blended_ratios=fix_blended_ratios,
                     _label=win_label,
                 )
@@ -437,6 +453,9 @@ def fit_lines(
                     centroid_overrides=centroid_overrides,
                     niv_doublet_ratio=niv_doublet_ratio,
                     ciii_doublet_ratio=ciii_doublet_ratio,
+                    optical_multiplets=optical_multiplets,
+                    niii_optical_ratio_mode=niii_optical_ratio_mode,
+                    tie_multiplet_width_to=tie_multiplet_width_to,
                     _print_R=False,
                 )
             window_results.append(res)
@@ -468,6 +487,9 @@ def fit_lines(
             lya_break=lya_break,
             niv_doublet_ratio=niv_doublet_ratio,
             ciii_doublet_ratio=ciii_doublet_ratio,
+            optical_multiplets=optical_multiplets,
+            niii_optical_ratio_mode=niii_optical_ratio_mode,
+            tie_multiplet_width_to=tie_multiplet_width_to,
             fix_blended_ratios=fix_blended_ratios,
         )
 
@@ -499,6 +521,9 @@ def fit_lines(
         centroid_overrides=centroid_overrides,
         niv_doublet_ratio=niv_doublet_ratio,
         ciii_doublet_ratio=ciii_doublet_ratio,
+        optical_multiplets=optical_multiplets,
+        niii_optical_ratio_mode=niii_optical_ratio_mode,
+        tie_multiplet_width_to=tie_multiplet_width_to,
     )
     if save_path is not None:
         export_lines_txt(result.best_fit, save_path, z=z)

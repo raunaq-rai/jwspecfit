@@ -204,6 +204,9 @@ Required arguments have no default.
 | `tie_uv_widths` | `True` | Tie the widths of the UV intercombination lines (CIII], NIV, NIII, SiIII) to a single shared velocity dispersion. |
 | `niv_doublet_ratio` | `None` | If set, fix the N IV] flux ratio `F(1483) / F(1486)` to this value; `None` leaves the amplitudes free. |
 | `ciii_doublet_ratio` | `None` | If set, fix the C III] flux ratio `F(1909) / F(1907)` to this value; `None` leaves the amplitudes free. |
+| `optical_multiplets` | `False` | Fit the WR-bump multiplets (N III, C III, C IV, N V, [Fe III]; `"OII"` on request) with one flux, velocity and width each; see the jwspecfit guide. `res.multiplets` holds the total-flux posterior. |
+| `niii_optical_ratio_mode` | `"lte"` | `"free"` frees N III 4634/4641 in [0, 0.56] (Bowen fluorescence). |
+| `tie_multiplet_width_to` | `None` | Tie the multiplet (and He II) intrinsic σ_v to a line, or fix it in km/s. |
 
 ### Line-bound overrides
 

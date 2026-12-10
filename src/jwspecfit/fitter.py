@@ -261,6 +261,11 @@ class FitResult:
         Applied constraints.
     success : bool
         Whether the optimiser converged.
+    lya_params : np.ndarray or None
+        Lyα asymmetric-Gaussian parameters ``[A_peak, mu, sigma, alpha]``.
+    multiplet_flux_err : dict of str to float
+        Bootstrap error of each optical multiplet's total flux (see
+        :attr:`multiplets`).
     """
 
     lines: dict[str, LineResult]
@@ -274,9 +279,24 @@ class FitResult:
     constraints: ConstraintSet | None = None
     success: bool = True
     lya_params: np.ndarray | None = None  # [A_peak, mu, sigma, alpha]
+    multiplet_flux_err: dict[str, float] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         _canonicalise_result_names(self)
+
+    @property
+    def multiplets(self) -> dict:
+        """Fitted optical multiplets (``optical_multiplets=``), keyed by name.
+
+        Returns
+        -------
+        dict of str to :class:`jwspecfit.multiplets.MultipletResult`
+            Total and member fluxes, shares, and the shared velocity and
+            (observed, instrumental, intrinsic) width; empty if none.
+        """
+        from .multiplets import summarise_multiplets
+
+        return summarise_multiplets(self, flux_errs=self.multiplet_flux_err)
 
     def flux_upper_limit(
         self,
@@ -532,6 +552,9 @@ def fit_lines(
     ciii_doublet_ratio: float | None = None,
     fix_blended_ratios: bool = False,
     continuum: np.ndarray | None = None,
+    optical_multiplets: bool | list[str] = False,
+    niii_optical_ratio_mode: str = "lte",
+    tie_multiplet_width_to: str | float | dict | None = None,
     _label: str = "",
     _p0_hint: dict[str, tuple[float, float, float]] | None = None,
 ) -> FitResult:
@@ -618,12 +641,37 @@ def fit_lines(
         an SPS fit with the lines masked).  Replaces the internal
         polynomial / median-filter continuum; ``deg``, ``clip_sigma`` and
         ``moving_average`` are then ignored.  NaN pixels are excluded.
+    optical_multiplets : bool or list of str
+        Fit the WR-bump multiplets (:mod:`jwspecfit.multiplets`) with one
+        free flux, one shared velocity and one shared intrinsic width each,
+        and fixed (or bounded) flux shares.  ``True`` turns on ``"NIII"``,
+        ``"CIII"``, ``"CIV"``, ``"NV"`` and ``"FeIII"``; a list picks keys,
+        including the optional O II V1 contaminant group ``"OII"``.  The
+        members are added to the line list: of every observable multiplet
+        when ``lines`` is None, else of those ``lines`` already names.
+        Default ``False``: every line is its own Gaussian.
+        Results: :attr:`FitResult.multiplets`.
+    niii_optical_ratio_mode : {"lte", "free"}
+        ``"lte"`` fixes N III 4634/4641 at the optically thin 5/9;
+        ``"free"`` (Bowen fluorescence) lets it vary in [0, 0.56].  4642
+        stays at 1/9 of 4641 either way.
+    tie_multiplet_width_to : str, float, dict or None
+        A line key (e.g. ``"ArIV_4741"``): the multiplets share that line's
+        intrinsic sigma_v.  A float: that sigma_v in km/s.  ``None``
+        (default): width free.  A str or float applies to every multiplet
+        and to He II 4686/5411; a dict sets each on its own, e.g.
+        ``{"NIII": "ArIV_4741", "HeII": None}``.
 
     Returns
     -------
     FitResult
     """
+    from . import multiplets as _mp
+
     lines = canonical_line_names(lines)
+    _mp_keys = _mp.resolve_optical_multiplets(optical_multiplets)
+    _mp.validate_niii_mode(niii_optical_ratio_mode)
+    _mp_ties = _mp.resolve_width_ties(tie_multiplet_width_to, _mp_keys)
     if continuum is not None:
         continuum = np.asarray(continuum, dtype=float)
         if continuum.shape != spectrum.flux_ujy.shape:
@@ -693,6 +741,11 @@ def fit_lines(
         )
     else:
         line_names = list(lines)
+    if _mp_keys:
+        line_names = _mp.add_multiplet_lines(
+            line_names, _mp_keys, z, spec.wave_um.min(), spec.wave_um.max(),
+            only_listed=lines is not None,
+        )
 
     if len(line_names) == 0:
         logger.warning("No observable lines for z=%.4f in wavelength range.", z)
@@ -784,6 +837,7 @@ def fit_lines(
             "Kept %d / %d lines after gap filtering.", len(_kept), len(line_names),
         )
         line_names = _kept
+    line_names = _mp.drop_orphans(line_names, _mp_keys)
 
     if len(line_names) == 0:
         logger.warning("All lines fall in detector gaps.")
@@ -830,6 +884,9 @@ def fit_lines(
                         f"{_BLEND_THRESHOLD * sig_at_line:.1f} Å) "
                         f"→ fixing ratio"
                     )
+    # Two-line resonance multiplets (C IV 5801/5812, N V 4604/4620): share
+    # fixed at 2:1 when blended, free when resolved.
+    _blended |= _mp.blended_members(line_names, _mp_keys, z, spec.wave_A, sig_inst)
 
     # --- Separate Lyα from regular Gaussian lines ---
     # Single asymmetric Gaussian (Owen/Bolan+2025 parameterisation):
@@ -902,7 +959,11 @@ def fit_lines(
             np.array([REST_LINES_A[n] * (1.0 + z) * 1e-4 for n in line_names]),
             grating=grating, R=R,
         ).tolist())),
+        optical_multiplets=_mp_keys or None,
+        niii_optical_ratio_mode=niii_optical_ratio_mode,
+        multiplet_width_ties=_mp_ties or None,
     )
+    _mp.warn_missing_width_refs(_mp_ties, line_names, _mp_keys)
 
     # Initial parameters: [amplitudes, centroids, sigmas].
     nL = len(line_names)
@@ -970,11 +1031,15 @@ def fit_lines(
         # be 0 Å and collapse the centroid bounds.  For Balmer broads
         # this is masked by the centroid tie in ConstraintSet, but
         # untied broads (e.g. OIII outflow components) need this filter.
+        # Members of the same multiplet move together, so they never blend
+        # into the anchor's centroid.
         own_rest = REST_LINES_A[name]
+        _own_mp = _mp.partners(name, _mp_keys)
         other_obs = [
             REST_LINES_A[n] * (1.0 + z)
             for j, n in enumerate(line_names)
             if j != i and "BROAD" not in n and REST_LINES_A[n] != own_rest
+            and n not in _own_mp
         ]
         if other_obs:
             min_sep = min(abs(lam_obs_A - o) for o in other_obs)
@@ -1063,6 +1128,11 @@ def fit_lines(
                 p0[j] = np.clip(hint_A, lb[j], ub[j])
                 p0[nL + j] = np.clip(hint_mu, lb[nL + j], ub[nL + j])
                 p0[2 * nL + j] = np.clip(hint_sig, lb[2 * nL + j], ub[2 * nL + j])
+
+    # Bounded multiplet shares: these parameters hold F / F(anchor).
+    constraints.seed_shares(
+        p0, lb, ub, amps={k: v[0] for k, v in _p0_hint.items()} if _p0_hint else None,
+    )
 
     # Mask constrained parameters: only optimise free ones.
     free_mask = constraints.free_mask()
@@ -1201,13 +1271,18 @@ def fit_lines(
     _cont_flam_all = _ujy_to_flam(continuum, spec.wave_um)
     _mu_all = list(p_best[nL:2 * nL]) + ([_lya_best[1]] if _lya_best is not None else [])
     _cont_idx = np.array([int(np.argmin(np.abs(spec.wave_A - m))) for m in _mu_all], dtype=int)
+    _mp_groups = {
+        m.key: [line_names.index(n) for n in m.members if n in line_names]
+        for m, _, _ in constraints._multiplet_plan()
+    }
     _boot = _bootstrap_uncertainties(
         flam, flam_err, valid, edges, nL, constraints, free_mask,
         lb_free, ub_free, p0_free, n_boot, label=_label,
         n_jobs=n_jobs, n_lya=_n_lya, cont_refit=cont_refit,
         cont_idx=_cont_idx, cont_fixed=_cont_flam_all[_cont_idx], z=z,
+        groups=_mp_groups,
     )
-    flux_errs, ew0_errs = _boot if _boot is not None else (None, None)
+    flux_errs, ew0_errs, group_errs = _boot if _boot is not None else (None, None, {})
     cont_err_flam = (_ujy_to_flam(cont_err, spec.wave_um) if cont_err is not None
                      else np.full(spec.n_pix, np.nan))
 
@@ -1380,6 +1455,7 @@ def fit_lines(
         constraints=constraints,
         success=bool(result.success),
         lya_params=_lya_best,
+        multiplet_flux_err=group_errs,
     )
 
     if save_path is not None:
@@ -1570,7 +1646,8 @@ def _bootstrap_uncertainties(
     cont_idx: np.ndarray | None = None,
     cont_fixed: np.ndarray | None = None,
     z: float = 0.0,
-) -> tuple[np.ndarray, np.ndarray] | None:
+    groups: dict[str, list[int]] | None = None,
+) -> tuple[np.ndarray, np.ndarray, dict[str, float]] | None:
     """Bootstrap the line fluxes and rest-frame equivalent widths.
 
     Parameters
@@ -1588,12 +1665,15 @@ def _bootstrap_uncertainties(
         Continuum F_λ at those pixels, used when the continuum is held fixed.
     z : float
         Redshift, for the rest-frame equivalent width.
+    groups : dict of str to list of int, optional
+        Line indices whose summed flux also gets an error (multiplets).
 
     Returns
     -------
-    tuple of np.ndarray or None
-        ``(flux_err, ew0_err)`` per reported line (3-sigma-clipped standard
-        deviations over the draws), or None if ``n_boot == 0``.
+    tuple or None
+        ``(flux_err, ew0_err, group_err)``: per reported line the
+        3-sigma-clipped standard deviations over the draws, and per group
+        that of the summed flux; None if ``n_boot == 0``.
     """
     if n_boot <= 0:
         return None
@@ -1642,4 +1722,5 @@ def _bootstrap_uncertainties(
     # parameters (e.g. UV secondaries) without touching Gaussian scatter.
     flux_err = np.array([_clipped_std(flux[:, i]) for i in range(n_out)])
     ew0_err = np.array([_clipped_std(ew0[:, i]) for i in range(n_out)])
-    return flux_err, ew0_err
+    group_err = {k: _clipped_std(flux[:, ix].sum(axis=1)) for k, ix in (groups or {}).items()}
+    return flux_err, ew0_err, group_err
