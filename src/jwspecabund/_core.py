@@ -3868,17 +3868,22 @@ def _run_strong_line(
     )
 
 
-def _hplus_zone_conditions(res: AbundanceResult) -> tuple[float, float] | None:
-    """T_e and n_e of the H⁺ zone from an abundance result.
+def _hplus_zone_conditions(
+    res: AbundanceResult, zone: str = "hplus",
+) -> tuple[float, float] | None:
+    """T_e and n_e for the intrinsic Balmer ratios, from an abundance result.
 
-    The O⁺/H⁺- and O²⁺/H⁺-weighted means of the low-ionisation
-    (T_low, n_e,low) and O²⁺ (T_high, n_e(O²⁺)) zone conditions.  Falls
-    back to the O²⁺ zone when O⁺ (or its conditions) is unavailable.
+    With ``zone="hplus"``, the O⁺/H⁺- and O²⁺/H⁺-weighted means of the
+    low-ionisation (T_low, n_e,low) and O²⁺ (T_high, n_e(O²⁺)) zone
+    conditions, falling back to the O²⁺ zone when O⁺ (or its conditions)
+    is unavailable.  With ``zone="Opp"``, the O²⁺ zone alone.
 
     Parameters
     ----------
     res : AbundanceResult
         Output of a direct-method :func:`compute_abundances` call.
+    zone : {"hplus", "Opp"}
+        Which conditions to return (default ``"hplus"``).
 
     Returns
     -------
@@ -3892,6 +3897,8 @@ def _hplus_zone_conditions(res: AbundanceResult) -> tuple[float, float] | None:
     ne_hi = res.ne_Opp if _ok(res.ne_Opp) else res.ne
     if not (_ok(Te_hi) and _ok(ne_hi)):
         return None
+    if zone == "Opp":
+        return float(Te_hi), float(ne_hi)
     ionic = res.ionic or {}
     x_lo, x_hi = ionic.get("O+/H+"), ionic.get("O++/H+")
     if _ok(x_lo) and _ok(x_hi) and _ok(res.Te_low) and _ok(res.ne_low):
@@ -3920,6 +3927,7 @@ def _compute_abundances_balmer_Te_ne(call_args: dict[str, Any]) -> AbundanceResu
     """
     from .dust import balmer_intrinsic_ratios
 
+    zone = "Opp" if call_args["balmer_Te_ne"] == "Opp" else "hplus"
     kw = {**call_args, "balmer_Te_ne": False}
     max_iter = int(kw["balmer_max_iter"])
     tol = float(kw["balmer_tol"])
@@ -3939,7 +3947,7 @@ def _compute_abundances_balmer_Te_ne(call_args: dict[str, Any]) -> AbundanceResu
         if it > 0 and abs(res.Av - history[-2]["Av"]) < tol:
             converged = True
             break
-        new = _hplus_zone_conditions(res)
+        new = _hplus_zone_conditions(res, zone)
         if new is None:
             logger.warning(
                 "balmer_Te_ne: no T_e measured (method=%r); keeping the "
@@ -4012,7 +4020,7 @@ def compute_abundances(
     # Intrinsic Balmer ratios: fixed Case B (default), user-supplied, or
     # iterated to the measured T_e / n_e (opt-in).
     balmer_intrinsic: dict[str, float] | None = None,
-    balmer_Te_ne: bool = False,
+    balmer_Te_ne: bool | str = False,
     balmer_max_iter: int = 10,
     balmer_tol: float = 0.005,
     # Forward model kwargs (method="forward")
@@ -4100,7 +4108,7 @@ def compute_abundances(
         default.  ``None`` (default) uses Case B at T_e = 10^4 K,
         n_e = 100 cm^-3 (Osterbrock & Ferland 2006).  See
         :func:`jwspecabund.dust.balmer_intrinsic_ratios`.
-    balmer_Te_ne : bool
+    balmer_Te_ne : bool or {"hplus", "Opp"}
         Opt-in (default ``False``).  Solve for the reddening, T_e and n_e
         together: start from the Case B 10^4 K ratios, run the full
         abundance calculation, recompute the intrinsic Balmer ratios to
@@ -4109,9 +4117,12 @@ def compute_abundances(
         A_V changes by less than *balmer_tol*.  The H⁺-zone T_e and n_e
         are the O⁺/O²⁺-abundance-weighted means of (T_low, n_e,low) and
         (T_high, n_e(O²⁺)), falling back to the O²⁺ zone alone when O⁺ is
-        unavailable.  The final call uses the converged ratios, so its
-        uncertainties are those of a normal run at those ratios (the T_e
-        uncertainty is not propagated into the intrinsic ratios).  The
+        unavailable (``True`` or ``"hplus"``).  ``"Opp"`` uses the O²⁺ zone
+        alone, (T_high, n_e(O²⁺)), which avoids the T_low scaling relation
+        and is appropriate where O²⁺ dominates the H⁺ emission.  The final
+        call uses the converged ratios, so its uncertainties are those of
+        a normal run at those ratios (the T_e uncertainty is not
+        propagated into the intrinsic ratios).  The
         conditions used are stored on the result as ``balmer_Te``,
         ``balmer_ne`` and the history as ``balmer_iterations``.  Ignored
         (with a warning) when *Av* is supplied, *dust_correct* is off,
@@ -4580,6 +4591,11 @@ def compute_abundances(
                     f"valid options are {', '.join(_BALMER_LADDER)}."
                 )
 
+    if balmer_Te_ne not in (False, True, "hplus", "Opp"):
+        raise ValueError(
+            f"Invalid balmer_Te_ne {balmer_Te_ne!r}; use False, True, "
+            "'hplus' or 'Opp'."
+        )
     if balmer_Te_ne:
         _skip = [
             _why for _cond, _why in (

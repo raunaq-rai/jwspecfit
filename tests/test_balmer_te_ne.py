@@ -153,6 +153,23 @@ def test_iteration_converges_self_consistently():
     assert "iterated" in it.summary()
 
 
+def test_iteration_opp_zone_uses_te_high():
+    from jwspecabund._core import _hplus_zone_conditions
+
+    res = _hot_nebula()
+    it = compute_abundances(res, balmer_Te_ne="Opp", **_KW)
+
+    assert it.balmer_converged
+    # Fixed point at the O2+-zone conditions, not the weighted mean.
+    assert _hplus_zone_conditions(it, "Opp") == (it.Te_high, it.ne_Opp)
+    assert it.balmer_Te == pytest.approx(it.Te_high, rel=0.02)
+
+
+def test_balmer_te_ne_rejects_unknown_zone():
+    with pytest.raises(ValueError, match="balmer_Te_ne"):
+        compute_abundances(_hot_nebula(), balmer_Te_ne="low", **_KW)
+
+
 def test_iteration_ignored_when_av_supplied(caplog):
     res = _hot_nebula()
     with caplog.at_level(logging.WARNING):
