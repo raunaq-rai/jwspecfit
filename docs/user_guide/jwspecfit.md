@@ -192,7 +192,10 @@ Each Balmer line gets its own BIC test (`broad_selection="per_line"`), so
 Hα can take a broad component while Hβ stays narrow. Lines are tested
 strongest first (Hα, Hβ, Hγ, Hδ), each scored on its own ±3000 km s⁻¹
 window with the lines already decided held at their chosen model, and
-each gated on its own narrow SNR (`snr_threshold`). He I lines are
+each gated on its own narrow SNR (`snr_threshold`). Each test fits only
+the pixels around its line (and the narrow lines there, e.g. [NII] for
+Hα), so it is about ten times faster than fitting the whole spectrum;
+the chosen configuration is then fitted to the full spectrum. He I lines are
 decided the same way, one at a time. [OIII] 4959/5007 are always tested
 together, since both come from the same upper level.
 

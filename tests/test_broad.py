@@ -476,3 +476,44 @@ class TestPerLineSelection:
             assert sel in ("off", "broad1", "broad2", "both")
             has_broad = any(n.startswith(f"{line}_BROAD") for n in res.best_fit.line_names)
             assert has_broad == (sel != "off")
+
+    def test_final_model_is_the_full_spectrum_fit(self):
+        """A local-window fit must never stand in for the final model.
+
+        Local fits were keyed like the final per-line label
+        ("HALPHA:broad2"), so with n_boot=0 (jwspecmcmc's Phase 1) the
+        Hα-window fit was returned and MCMC sampled no Hβ at all.
+        """
+        spec = _synthetic_g395m(self.Z, self.COMPS, seed=11)
+        res = fit_with_broad(
+            spec, self.Z, lines=self.LINES, fit_balmer_broad=True,
+            balmer_broad_lines=["HALPHA", "HBETA"], n_boot=0, n_boot_bic=0,
+        )
+        assert set(self.LINES) <= set(res.best_fit.line_names)
+
+    def test_bic_fits_only_the_window_around_the_line(self):
+        spec = _synthetic_g395m(self.Z, self.COMPS, seed=11)
+        res = fit_with_broad(
+            spec, self.Z, lines=self.LINES, fit_balmer_broad=True,
+            balmer_broad_lines=["HALPHA", "HBETA"], n_boot=0, n_boot_bic=0,
+        )
+        ha = res.all_fits["local:HALPHA:broad2"]
+        hb = res.all_fits["local:HBETA:narrow"]
+        assert set(ha.line_names) == {"HALPHA", "NII_6549", "NII_6585", "HALPHA_BROAD2"}
+        assert "HALPHA" not in hb.line_names and "OIII_5007" not in hb.line_names
+        assert len(ha.spectrum.wave_um) < 0.2 * len(spec.wave_um)
+
+    def test_abundances_use_narrow_balmer_lines_when_only_halpha_is_broad(self):
+        from jwspecabund._core import _extract_fluxes
+
+        spec = _synthetic_g395m(self.Z, self.COMPS, seed=11)
+        res = fit_with_broad(
+            spec, self.Z, lines=self.LINES, fit_balmer_broad=True,
+            balmer_broad_lines=["HALPHA", "HBETA"], n_boot=20, n_boot_bic=0,
+        )
+        assert res.balmer_selected == {"HALPHA": "broad2", "HBETA": "narrow"}
+        fluxes, errors, _ = _extract_fluxes(res)
+        assert not any("_BROAD" in n for n in fluxes)
+        # Input narrow decrement: 9e-19 / 3e-19 = 3.0.
+        assert fluxes["HALPHA"] / fluxes["HBETA"] == pytest.approx(3.0, rel=0.08)
+        assert errors["HBETA"] > 0

@@ -473,7 +473,15 @@ This is reported as `flux_err_cont` with the assumed σ in
    are not kinematically tied to one another, so the decisions are
    independent; He I broads share kinematics within a tier, so a later
    He I line is tested against the broad profile an earlier one fixed.
-   [OIII] 4959/5007 remain one test.  `broad_selection="grouped"` gives
+   [OIII] 4959/5007 remain one test.
+   Each test fits only a cropped spectrum, ±max(6000 km s⁻¹, 4
+   instrumental FWHM) about the line, holding the narrow lines centred
+   in it, on the global continuum: pixels outside the ±3000 km s⁻¹ BIC
+   window cannot change the decision.  Ties to lines outside the crop
+   (narrow Balmer kinematics to [OIII] 5007) drop out there, so the
+   narrow line is fitted free; it is not pinned to the narrow-only fit,
+   whose [OIII]-tied width a broad Balmer wing inflates.  The selected
+   configuration is then fitted to the whole spectrum with every tie.  `broad_selection="grouped"` gives
    one model to the whole group, as described in steps 1–4 (bit-identical
    to the behaviour before this option).
 

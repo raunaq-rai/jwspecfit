@@ -82,6 +82,12 @@ _OIII_MASK_DV = 3000.0
 # Velocity half-window for He I pixel mask (km/s).
 _HEI_MASK_DV = 3000.0
 
+# Minimum velocity half-window of the cropped spectrum a per-line BIC
+# test fits (km/s); widened to 4 instrumental FWHM at low resolution.
+# Wider than the ±3000 km/s BIC mask so a broad2 wing (σ up to
+# 2120 km/s) is constrained by pixels beyond the scored ones.
+_LOCAL_FIT_DV = 6000.0
+
 
 @dataclass
 class BroadFitResult:
@@ -767,6 +773,58 @@ def _summarise_selection(selected: dict[str, str], none: str) -> str:
     return chosen.pop() if len(chosen) == 1 else "mixed"
 
 
+def _local_problem(
+    spectrum: Spectrum,
+    z: float,
+    line: str,
+    narrow_lines: list[str],
+    continuum: np.ndarray,
+    grating: str | None,
+    R: float | Callable | None,
+    fit_kw: dict,
+    mask_fn: Callable[[np.ndarray], np.ndarray],
+) -> tuple[Spectrum, np.ndarray, list[str], dict, np.ndarray] | None:
+    """Crop a per-line BIC test to the pixels around *line*.
+
+    The window is ±max(:data:`_LOCAL_FIT_DV`, 4 instrumental FWHM) about
+    the line, and only the narrow lines centred inside it are fitted, on
+    the already-fitted global continuum.  Nothing outside the window can
+    change the BIC, which is scored on *mask_fn* (±3000 km/s), so fitting
+    it only costs time.
+
+    Ties to lines outside the window (narrow Balmer kinematics to [OIII]
+    5007, say) drop out, so the narrow line is fitted with free
+    kinematics.  It is deliberately not pinned to the narrow-only fit:
+    there the [OIII]-tied width is inflated by any broad Balmer wing it
+    was forced to absorb (by ~35 % for a broad Hα test case), which
+    would bias the narrow null model.  A free narrow line can take up a
+    little wing itself, so the test is conservative.
+
+    Returns
+    -------
+    tuple or None
+        ``(spectrum, continuum, lines, fit_kw, BIC mask)`` for the
+        window, or ``None`` if it holds too few pixels to fit.
+    """
+    lam_um = REST_LINES_A[line] * (1.0 + z) * 1e-4
+    r_line = float(resolve_R(np.array([lam_um]), grating=grating, R=R)[0])
+    dv = max(_LOCAL_FIT_DV, 4.0 * _C_KMS / r_line)
+    win = np.abs(spectrum.wave_um / lam_um - 1.0) <= dv / _C_KMS
+    if np.sum(win) < 10:
+        return None
+    sub = Spectrum(
+        wave_um=spectrum.wave_um[win], flux_ujy=spectrum.flux_ujy[win],
+        err_ujy=spectrum.err_ujy[win], grating=spectrum.grating,
+        z=spectrum.z, R=spectrum.R, meta=spectrum.meta,
+    )
+    lo, hi = sub.wave_um.min(), sub.wave_um.max()
+    lines = [
+        n for n in narrow_lines
+        if n in REST_LINES_A and lo <= REST_LINES_A[n] * (1.0 + z) * 1e-4 <= hi
+    ]
+    return sub, continuum[win], lines, fit_kw, mask_fn(sub.wave_um)
+
+
 def _broad_map(
     broad_type: str | dict[str, str] | None,
     candidates: list[str],
@@ -1064,7 +1122,10 @@ def fit_with_broad(
     strongest first (Hα, Hβ, Hγ, Hδ; He I in
     :data:`HEI_BROAD_CANDIDATES` order), each with the lines already
     decided held at their selected configuration, and each gated on its
-    own narrow SNR.  [OIII] 4959/5007 stay a single test: both arise
+    own narrow SNR.  Each test fits only a cropped window around its
+    line (see :func:`_local_problem`), which makes it fast; the selected
+    configuration is then fitted to the whole spectrum with every tie.
+    [OIII] 4959/5007 stay a single test: both arise
     from the same upper level, so a broad component in one and not the
     other is unphysical.  ``broad_selection="grouped"`` restores the
     previous behaviour, in which one variant is chosen for all Balmer
@@ -1226,8 +1287,7 @@ def fit_with_broad(
         tie_balmer_to_oiii=tie_balmer_to_oiii,
     )
     stage_kw = dict(
-        n_boot_bic=n_boot_bic, n_jobs=n_jobs, rng=bic_rng,
-        bic_delta=bic_delta, fit_kw=fit_kw,
+        n_boot_bic=n_boot_bic, n_jobs=n_jobs, rng=bic_rng, bic_delta=bic_delta,
     )
 
     # --- Phase 1: fast fits without bootstrap for BIC comparison ---
@@ -1436,41 +1496,61 @@ def fit_with_broad(
         )
 
     # --- Phase 3 (per-line): one BIC test per Balmer line ---
+    def per_line_tests(candidates, ref, snr_min, model_for, mask_for):
+        """Run one local BIC test per line; returns selections and BICs."""
+        chosen: dict[str, str] = {}
+        selected: dict[str, str] = {}
+        bics: dict[str, dict[str, float]] = {}
+        boots: dict[str, dict[str, np.ndarray]] = {}
+        for line in candidates:
+            lr = fit_narrow.lines.get(line)
+            snr = lr.snr if lr is not None else 0.0
+            if snr < snr_min:
+                logger.info(
+                    "%s SNR=%.1f < %.1f; no broad test for it.", line, snr, snr_min,
+                )
+                continue
+            local = _local_problem(
+                spectrum, z, line, narrow_lines, continuum,
+                grating, R, fit_kw, mask_for(line),
+            )
+            if local is None:
+                logger.info("%s: too few pixels around it; no broad test.", line)
+                continue
+            sub, sub_cont, sub_lines, sub_kw, mask = local
+            models = {
+                v: model_for(chosen, line, v)
+                for v in (ref, "broad1", "broad2", "both")
+            }
+            sel, bic, boot, fits = _run_bic_stage(
+                sub, z, sub_lines, grating, R, sub_cont, deg, fit_narrow,
+                models, mask, ref, desc=f"{line} BIC", fit_kw=sub_kw,
+                **stage_kw,
+            )
+            selected[line], bics[line], boots[line] = sel, bic, boot
+            # Local-window fits, keyed apart from the full-model labels
+            # ("HALPHA:broad2"), which name the final per-line model.
+            for v, fit_v in fits.items():
+                all_fits[f"local:{line}:{v}"] = fit_v
+            if sel != ref:
+                chosen[line] = sel
+        return chosen, selected, bics, boots
+
     balmer_selected: dict[str, str] = {}
     bic_balmer_lines: dict[str, dict[str, float]] = {}
     bic_balmer_lines_boot: dict[str, dict[str, np.ndarray]] = {}
     if per_line and fit_balmer_broad:
-        balmer_map: dict[str, str] = {}
-        balmer_baseline_fit = fit_narrow
-        for line in ("HALPHA", "HBETA", "HGAMMA", "HDELTA"):
-            if line not in balmer_broad_lines or line not in fit_narrow.lines:
-                continue
-            snr = balmer_baseline_fit.lines[line].snr
-            if snr < snr_threshold:
-                logger.info(
-                    "%s SNR=%.1f < %.1f; no broad test for it.",
-                    line, snr, snr_threshold,
-                )
-                continue
-            models = {
-                v: {"broad_type": {**balmer_map, line: v}}
-                for v in ("narrow", "broad1", "broad2", "both")
-            }
-            sel, bic, boot, fits = _run_bic_stage(
-                spectrum, z, narrow_lines, grating, R, continuum, deg,
-                fit_narrow, models,
-                _balmer_pixel_mask(spectrum.wave_um, z, lines=(line,)),
-                "narrow", desc=f"{line} BIC", **stage_kw,
+        balmer_map, balmer_selected, bic_balmer_lines, bic_balmer_lines_boot = (
+            per_line_tests(
+                [n for n in ("HALPHA", "HBETA", "HGAMMA", "HDELTA")
+                 if n in balmer_broad_lines and n in fit_narrow.lines],
+                "narrow", snr_threshold,
+                lambda chosen, line, v: {"broad_type": {**chosen, line: v}},
+                lambda line: lambda w: _balmer_pixel_mask(w, z, lines=(line,)),
             )
-            balmer_selected[line] = sel
-            bic_balmer_lines[line] = bic
-            bic_balmer_lines_boot[line] = boot
-            for v, fit_v in fits.items():
-                all_fits[f"{line}:{v}"] = fit_v
-            if sel != "narrow":
-                balmer_map[line] = sel
-            balmer_baseline_fit = fits.get(sel, balmer_baseline_fit)
+        )
         balmer_baseline = balmer_map or None
+        balmer_baseline_fit = fit_narrow
         best_name = _summarise_selection(balmer_selected, "narrow")
     else:
         balmer_baseline = None if best_name == "narrow" else best_name
@@ -1755,39 +1835,17 @@ def fit_with_broad(
     bic_hei_lines: dict[str, dict[str, float]] = {}
     bic_hei_lines_boot: dict[str, dict[str, np.ndarray]] = {}
     if per_line and fit_hei_broad:
-        hei_map: dict[str, str] = {}
-        hei_baseline_fit = balmer_baseline_fit
-        for line in hei_candidates_present:
-            lr = hei_baseline_fit.lines.get(line)
-            snr = lr.snr if lr is not None else 0.0
-            if snr < hei_snr_threshold:
-                logger.info(
-                    "%s SNR=%.1f < %.1f; no broad test for it.",
-                    line, snr, hei_snr_threshold,
-                )
-                continue
-            models = {
-                v: {
+        hei_map, hei_selected_lines, bic_hei_lines, bic_hei_lines_boot = (
+            per_line_tests(
+                hei_candidates_present, "off", hei_snr_threshold,
+                lambda chosen, line, v: {
                     "broad_type": balmer_baseline,
                     "oiii_broad_type": oiii_broad_type_sel,
-                    "hei_broad_type": {**hei_map, line: v},
-                }
-                for v in ("off", "broad1", "broad2", "both")
-            }
-            sel, bic, boot, fits = _run_bic_stage(
-                spectrum, z, narrow_lines, grating, R, continuum, deg,
-                fit_narrow, models,
-                _hei_pixel_mask(spectrum.wave_um, z, [line]),
-                "off", desc=f"{line} BIC", **stage_kw,
+                    "hei_broad_type": {**chosen, line: v},
+                },
+                lambda line: lambda w: _hei_pixel_mask(w, z, [line]),
             )
-            hei_selected_lines[line] = sel
-            bic_hei_lines[line] = bic
-            bic_hei_lines_boot[line] = boot
-            for v, fit_v in fits.items():
-                all_fits[f"{line}:{v}"] = fit_v
-            if sel != "off":
-                hei_map[line] = sel
-            hei_baseline_fit = fits.get(sel, hei_baseline_fit)
+        )
         hei_selected = _summarise_selection(hei_selected_lines, "off")
         hei_broad_type_sel = hei_map or None
     else:

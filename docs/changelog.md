@@ -17,6 +17,15 @@ history on GitHub is the authoritative source.
   gated on its own SNR. Lines are tested strongest first, each with the
   lines already decided held at their selected model. [OIII] 4959/5007
   stay one test (same upper level).
+- Each per-line test fits only a cropped window around its line
+  (±max(6000 km/s, 4 instrumental FWHM)) with the narrow lines inside
+  it, on the global continuum; the selected configuration is then fitted
+  to the whole spectrum. About 12× faster than full-spectrum fits
+  (24.5 s → 2.0 s for Hα + Hβ + He I, 20 bootstrap draws).
+- With only Hα broad, jwspecabund still takes the narrow Hα and Hβ for
+  the Balmer decrement and every X/H (broad components are never used).
+  Checked end to end: least-squares and NUTS give the same A_V (0.200 vs
+  0.205) and 12+log(O/H) (7.832 for both).
 - On a synthetic G395M spectrum with a broad Hα (σ = 1300 km/s) and a
   purely narrow Hβ, grouped mode added a broad2 Hβ; per-line mode keeps
   Hβ narrow and recovers its flux (2.84 vs 3.0 × 10⁻¹⁹ input).
