@@ -262,3 +262,20 @@ def test_panel_shows_the_whole_slit_around_the_trace(tmp_path):
     ).y)
     assert (rows[0], rows[-1]) != (old[0], old[-1])
     assert old[-1] < YTRACE + 15 < rows[-1]
+
+
+def test_aperture_read_per_grating_in_combined_files(tmp_path):
+    """Combined msaexp files keep each grating's extraction under a suffix."""
+    from jwspecfit import read_extraction_aperture
+
+    path = _write_msaexp_like(tmp_path / "g.spec.fits")
+    with fits.open(path) as hdul:
+        renamed = fits.HDUList([h.copy() for h in hdul])
+    for h in renamed[1:]:
+        h.name = f"{h.name}_G395M"
+    renamed.writeto(tmp_path / "combined.spec.fits")
+    with fits.open(tmp_path / "combined.spec.fits") as hdul:
+        assert read_extraction_aperture(hdul) is None
+        y0, hw = read_extraction_aperture(hdul, grating="g395m")
+    assert y0 == pytest.approx(YTRACE + PROFCEN)
+    assert hw == pytest.approx(np.sqrt(2 * np.log(2)) * SIG_PROF, rel=1e-6)

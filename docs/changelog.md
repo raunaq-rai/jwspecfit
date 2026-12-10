@@ -6,6 +6,14 @@ history on GitHub is the authoritative source.
 
 ## Unreleased
 
+### Extraction aperture readable per grating
+
+- New public `jwspecfit.read_extraction_aperture(hdul, grating=None)`
+  (was private). With `grating="G395M"` it reads `SPEC1D_G395M` /
+  `PROF1D_G395M` from a combined multi-grating msaexp file, so code that
+  builds its own `Spectrum` can set `meta["extract_y0"]` /
+  `meta["extract_hw"]` and get the aperture lines on the 2-D panel.
+
 ### Balmer ratios can be iterated at the O²⁺-zone conditions
 
 - `compute_abundances(balmer_Te_ne=...)` now also takes `"hplus"` (the

@@ -19,7 +19,8 @@ from .dla import DLAResult, compute_D_Lya, fit_NHI, tau_DLA, tau_IGM_DW
 from .fitter import FitResult, LineResult
 from .fitter import fit_lines as _fit_lines_narrow
 from .io import (
-    Spectrum, export_lines_txt, load_result, read_dict, read_fits, read_npz, save_result,
+    Spectrum, export_lines_txt, load_result, read_dict, read_extraction_aperture,
+    read_fits, read_npz, save_result,
 )
 from .limits import (
     assumed_sigma_A,
@@ -82,6 +83,7 @@ __all__ = [
     "plot_fit_interactive",
     "plot_spectrum_interactive",
     "read_dict",
+    "read_extraction_aperture",
     "read_fits",
     "read_npz",
     "resolve_R",

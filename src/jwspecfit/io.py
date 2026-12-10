@@ -408,7 +408,7 @@ def read_fits(
             if cand is not None and cand.shape == sci_2d.shape:
                 wht_2d = np.asarray(cand, dtype=float)
         if sci_2d is not None:
-            aperture = _read_extraction_aperture(hdul)
+            aperture = read_extraction_aperture(hdul)
             if aperture is not None:
                 meta["extract_y0"], meta["extract_hw"] = aperture
 
@@ -434,7 +434,9 @@ def read_fits(
     )
 
 
-def _read_extraction_aperture(hdul) -> tuple[float, float] | None:
+def read_extraction_aperture(
+    hdul, grating: str | None = None,
+) -> tuple[float, float] | None:
     """Spatial centre and half-width (pixels) of an msaexp 1-D extraction.
 
     The centre is ``YTRACE + PROFCEN`` (as msaexp's own 2-D plot uses).
@@ -448,22 +450,36 @@ def _read_extraction_aperture(hdul) -> tuple[float, float] | None:
     ----------
     hdul : astropy.io.fits.HDUList
         Open msaexp ``.spec.fits`` file.
+    grating : str, optional
+        For a combined multi-grating file, the grating whose extraction
+        to read: its ``SPEC1D_<grating>`` header and ``PROF1D_<grating>``
+        table (e.g. ``"G395M"``).  ``None`` (default) reads ``SPEC1D`` /
+        ``PROF1D``.
 
     Returns
     -------
     (float, float) or None
-        ``(y0, half_width)`` in rows of the ``SCI`` image, or ``None``
-        when the file carries no extraction information.
-    """
-    names = [h.name for h in hdul]
-    if "SPEC1D" not in names:
-        return None
-    hdr = hdul["SPEC1D"].header
+        ``(y0, half_width)`` in rows of the matching ``SCI`` image (to
+        set ``spec.meta["extract_y0"]`` / ``["extract_hw"]`` for the 2-D
+        panel's aperture lines), or ``None`` when the file carries no
+        extraction information.
 
-    if "YTRACE" in hdr and "PROF1D" in names:
+    Examples
+    --------
+    >>> with fits.open("target.spec.fits") as hdul:  # doctest: +SKIP
+    ...     y0, hw = read_extraction_aperture(hdul, grating="G395M")
+    """
+    sfx = f"_{grating.upper()}" if grating else ""
+    spec1d, prof1d = f"SPEC1D{sfx}", f"PROF1D{sfx}"
+    names = [h.name for h in hdul]
+    if spec1d not in names:
+        return None
+    hdr = hdul[spec1d].header
+
+    if "YTRACE" in hdr and prof1d in names:
         y0 = float(hdr["YTRACE"]) + float(hdr.get("PROFCEN", 0.0))
         try:
-            tab = hdul["PROF1D"].data
+            tab = hdul[prof1d].data
             pix = np.asarray(tab["pix"], dtype=float)
             pfit = np.asarray(tab["pfit"], dtype=float)
         except (KeyError, TypeError):
