@@ -25,9 +25,9 @@ REST_LINES_A: dict[str, float] = {
     "NIII_1752": 1752.160,
     "NIII_1754": 1753.995,
     "NIII_doublet": 1750.56,   # emissivity-weighted quintuplet centre, ne = 1e4
-    "CIV_1": 1548.187,
-    "CIV_2": 1550.772,
-    "CIV_doublet": 1549.48,
+    "CIV_1": 1548.204,         # NIST ASD
+    "CIV_2": 1550.784,
+    "CIV_doublet": 1549.49,
     "HEII_1640": 1640.42,
     "OIII_1661": 1660.809,
     "OIII_1663": 1663.48,
@@ -45,17 +45,19 @@ REST_LINES_A: dict[str, float] = {
     "abs_SiIV1394":   1393.755,
     "abs_SiIV1403":   1402.770,
     "abs_SiII1526":   1526.707,
-    "abs_CIV1548":    1548.187,   # coincides with CIV_1 emission (P-Cygni) — not in default lists
-    "abs_CIV1550":    1550.772,   # coincides with CIV_2 emission (P-Cygni) — not in default lists
+    "abs_CIV1548":    1548.204,   # coincides with CIV_1 emission (P-Cygni) — not in default lists
+    "abs_CIV1550":    1550.784,   # coincides with CIV_2 emission (P-Cygni) — not in default lists
     "abs_FeII1608":   1608.451,
     "abs_AlII1672":   1670.787,
     "abs_AlIII1854":  1854.716,
     "abs_AlIII1862":  1862.790,
     # Semi-forbidden / weak
-    "OIII]_2321": 2322.41306535397,
-    "OIII]_2331": 2332.015190970458,
-    "OII]_2471": 2471.7168502042923,
-    "FeII*_2396": 2397.0897781493236,
+    # Vacuum, NIST ASD Ritz.  The old values for 2321, 2471 and 2396 were
+    # vacuum wavelengths converted air->vacuum a second time (+0.7 A).
+    "OIII]_2321": 2321.664,      # [O III] 3P1-1S0 (M1); air 2320.95
+    "OIII]_2331": 2332.113,      # [O III] 3P2-1S0 (E2), ~340x weaker than 2321; air 2331.40
+    "OII]_2471": 2471.063,       # [O II] 4S-2P doublet (2470.966 + 2471.088), emissivity-weighted, flat in ne
+    "FeII*_2396": 2396.355,      # Fe II* a6D7/2-z6F9/2 fluorescence; air 2395.63
     # Optical doublets
     "OII_3726": 3727.0917000220848,
     "OII_3729": 3729.8754212488416,
@@ -85,8 +87,8 @@ REST_LINES_A: dict[str, float] = {
     "NII_5756": 5756.1861,
     # CIV optical doublet (Wolf-Rayet / AGN feature):
     # 2p²P° → 3s²S transition, vacuum wavelengths.
-    "CIV_5803": 5802.97,
-    "CIV_5814": 5813.62,
+    "CIV_5803": 5802.92,         # NIST Ritz; air 5801.31
+    "CIV_5814": 5813.58,         # NIST Ritz; air 5811.97
     "HEI_5877": 5877.2525,
     "OI_6302": 6302.046,
     "OI_6366": 6365.533,         # [O I] 6363.78 air; tied to 6302
@@ -106,14 +108,14 @@ REST_LINES_A: dict[str, float] = {
     "FeII_4584": 4584.11922116,   
     "NIII_4642": 4641.93950581,    # N III 4640 multiplet (WR blue bump, WN); air 4640.64
     "CIII_4650": 4651.5521,        # C III 4647-51 multiplet (WR blue bump, WC); air 4650.25
-    "FeIII_4660": 4659.35411192,  
+    "FeIII_4660": 4659.42,         # [Fe III] 5D4-3F4 (NIST Ritz = PyNeb); air 4658.11
     "HeII_4687": 4687.02143223,    # He II 4686 (WR blue bump / nebular); air 4685.71
-    "FeIII_4702": 4702.8456,       # [Fe III] 4702 (nebular); air 4701.53
+    "FeIII_4702": 4702.87,         # [Fe III] 5D3-3F3 (NIST Ritz = PyNeb); air 4701.56
     "ArIV_4713": 4712.57819671,   
     "FeII_4732": 4732.76354118,   
     "ArIV_4741": 4741.44584045,   
     # WR-bump multiplet members and companions (optical_multiplets).  Vacuum
-    # wavelengths from the NIST air values via Morton (2000); the anchors
+    # wavelengths (NIST ASD); the anchors
     # NIII_4642, CIII_4650 and FeIII_4660 are the existing keys above.
     "NV_4605": 4605.02,            # N V 3s 2S - 3p 2P3/2; air 4603.73
     "NV_4621": 4621.27,            # N V 3s 2S - 3p 2P1/2; air 4619.98
@@ -121,9 +123,9 @@ REST_LINES_A: dict[str, float] = {
     "NIII_4643": 4643.15,          # N III 3p 2P3/2 - 3d 2D3/2; air 4641.85
     "CIII_4649": 4648.72,          # C III 3s 3S - 3p 3P2; air 4647.42
     "CIII_4653": 4652.77,          # C III 3s 3S - 3p 3P0; air 4651.47
-    "FeIII_4735": 4735.25,         # [Fe III]; air 4733.93
-    "FeIII_4756": 4756.02,         # [Fe III]; air 4754.69
-    "FeIII_4771": 4770.76,         # [Fe III]; air 4769.43
+    "FeIII_4735": 4735.25,         # [Fe III] 5D2-3F2; air 4733.93
+    "FeIII_4756": 4756.08,         # [Fe III] 5D3-3F4; air 4754.75
+    "FeIII_4771": 4770.78,         # [Fe III] 5D2-3F3; air 4769.45
     "HeII_5413": 5413.02,          # He II 10-4; air 5411.52
     "CIII_5698": 5697.50,          # C III (WC stars); air 5695.92
     # O II V1 recombination multiplet (optional contaminant group "OII").

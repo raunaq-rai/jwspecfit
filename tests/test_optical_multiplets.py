@@ -109,12 +109,23 @@ class TestTemplates:
         ("NV_4605", 4603.73), ("NV_4621", 4619.98),
         ("NIII_4635", 4634.14), ("NIII_4642", 4640.64), ("NIII_4643", 4641.85),
         ("CIII_4649", 4647.42), ("CIII_4650", 4650.25), ("CIII_4653", 4651.47),
-        ("FeIII_4702", 4701.53), ("FeIII_4735", 4733.93), ("FeIII_4756", 4754.69),
-        ("FeIII_4771", 4769.43), ("HeII_5413", 5411.52), ("CIII_5698", 5695.92),
-        ("CIV_5803", 5801.33), ("CIV_5814", 5811.98),
+        ("FeIII_4660", 4658.11), ("FeIII_4702", 4701.56), ("FeIII_4735", 4733.93),
+        ("FeIII_4756", 4754.75), ("FeIII_4771", 4769.45), ("HeII_5413", 5411.52),
+        ("CIII_5698", 5695.92), ("CIV_5803", 5801.31), ("CIV_5814", 5811.97),
     ])
     def test_vacuum_wavelengths(self, key, air):
-        assert REST_LINES_A[key] == pytest.approx(_air_to_vac(air), abs=0.035)
+        """NIST ASD air wavelengths, converted to vacuum (Morton 2000)."""
+        assert REST_LINES_A[key] == pytest.approx(_air_to_vac(air), abs=0.015)
+
+    @pytest.mark.parametrize(("key", "vac"), [
+        ("OIII]_2321", 2321.664), ("OIII]_2331", 2332.113),
+        ("OII]_2471", 2471.063), ("FeII*_2396", 2396.355),
+        ("CIV_1", 1548.204), ("CIV_2", 1550.784),
+    ])
+    def test_uv_vacuum_wavelengths(self, key, vac):
+        """NIST ASD vacuum Ritz wavelengths.  Guards against the old
+        air-to-vacuum conversion applied twice (+0.7 A) to 2321/2471/2396."""
+        assert REST_LINES_A[key] == pytest.approx(vac, abs=0.005)
 
     def test_ls_shares(self):
         assert NIII.shares == pytest.approx({"NIII_4635": 5 / 9, "NIII_4643": 1 / 9})

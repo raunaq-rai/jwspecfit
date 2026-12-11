@@ -33,6 +33,18 @@ history on GitHub is the authoritative source.
   used a fixed 0.015 µm edge margin, which is 150 Å at z = 0, and dropped
   NIII_4635 and CIII_4653 from rest-frame stacks.
 
+### Rest wavelengths corrected (checked against NIST ASD)
+
+- `OIII]_2321` 2322.41 → 2321.66 Å, `OII]_2471` 2471.72 → 2471.06 Å and
+  `FeII*_2396` 2397.09 → 2396.36 Å: each was a vacuum wavelength put
+  through the air-to-vacuum conversion a second time, which shifted the
+  fitted line 80–100 km/s to the red. `OIII]_2331` 2332.02 → 2332.11 Å.
+- `CIV_1`/`CIV_2` 1548.187/1550.772 → 1548.204/1550.784 Å (≈3 km/s),
+  with `CIV_doublet` and `abs_CIV*` following them; `CIV_5803`/`CIV_5814`
+  5802.97/5813.62 → 5802.92/5813.58 Å.
+- [Fe III] `FeIII_4660`, `FeIII_4702`, `FeIII_4756` and `FeIII_4771` move
+  to the NIST Ritz values, which also match PyNeb's levels (≤ 4 km/s).
+
 ## 1.2.3 — 2026-12-10
 
 ### Extraction aperture readable per grating
