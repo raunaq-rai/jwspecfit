@@ -19,6 +19,38 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+_PARAM_BLOCKS = (("A_", 0), ("mu_", 1), ("sigma_", 2))
+
+
+def _full_param_index(result: MCMCResult, pname: str) -> int | None:
+    """Column of a named parameter in the full Gaussian parameter vector.
+
+    Parameters
+    ----------
+    result : MCMCResult
+        MCMC result.
+    pname : str
+        ``"A_<line>"``, ``"mu_<line>"`` or ``"sigma_<line>"``.
+
+    Returns
+    -------
+    int or None
+        Index into ``[A_0..A_n, mu_0..mu_n, sigma_0..sigma_n]``, or ``None``
+        when the prefix is unknown or the line is not a fitted Gaussian.
+        Lya is skipped: it is a separate skewed profile with no slot in this
+        vector, although it is listed first in ``result.line_names``.
+    """
+    from jwspecfit.lines import canonical_line_name
+
+    gauss = [n for n in result.line_names if n != "Lya"]
+    for prefix, block in _PARAM_BLOCKS:
+        if pname.startswith(prefix):
+            line = canonical_line_name(pname[len(prefix):])
+            if line in gauss:
+                return block * len(gauss) + gauss.index(line)
+            return None
+    return None
+
 
 def plot_corner(
     result: MCMCResult,
@@ -36,7 +68,7 @@ def plot_corner(
     result : MCMCResult
         MCMC result.
     params : list of str, optional
-        Parameter names to include (e.g. ``["A_OIII_5007", "sigma_Ha"]``).
+        Parameter names to include (e.g. ``["A_OIII_5007", "sigma_HALPHA"]``).
         If ``None``, plots all free parameters.
     truths : np.ndarray, optional
         True values to mark on the plot.
@@ -70,26 +102,15 @@ def plot_corner(
 
     if params is not None:
         # Resolve named params to column indices in flat_chains.
-        nL = len(result.line_names)
-        idx_map = {name: i for i, name in enumerate(result.line_names)}
         col_indices = []
         labels = []
         for pname in params:
-            if pname.startswith("A_"):
-                line_key = pname[2:]
-                if line_key in idx_map:
-                    col_indices.append(idx_map[line_key])
-                    labels.append(pname)
-            elif pname.startswith("mu_"):
-                line_key = pname[3:]
-                if line_key in idx_map:
-                    col_indices.append(nL + idx_map[line_key])
-                    labels.append(pname)
-            elif pname.startswith("sigma_"):
-                line_key = pname[6:]
-                if line_key in idx_map:
-                    col_indices.append(2 * nL + idx_map[line_key])
-                    labels.append(pname)
+            full_idx = _full_param_index(result, pname)
+            if full_idx is not None:
+                col_indices.append(full_idx)
+                labels.append(pname)
+        if not col_indices:
+            raise ValueError(f"None of {params} names a fitted Gaussian parameter.")
 
         data = result.flat_chains[:, col_indices]
         if truths is not None:
@@ -168,29 +189,20 @@ def plot_traces(
 
     if params is not None:
         # Resolve named params to free-parameter indices.
-        nL = len(result.line_names)
-        idx_map = {name: i for i, name in enumerate(result.line_names)}
-        free_mask = result.constraints.free_mask() if result.constraints else np.ones(3 * nL, dtype=bool)
+        nL = sum(n != "Lya" for n in result.line_names)
+        free_mask = (result.constraints.free_mask() if result.constraints
+                     else np.ones(3 * nL, dtype=bool))
 
         col_indices = []
         labels = []
         for pname in params:
-            if pname.startswith("A_"):
-                line_key = pname[2:]
-                full_idx = idx_map.get(line_key)
-            elif pname.startswith("mu_"):
-                line_key = pname[3:]
-                full_idx = nL + idx_map.get(line_key, -nL)
-            elif pname.startswith("sigma_"):
-                line_key = pname[6:]
-                full_idx = 2 * nL + idx_map.get(line_key, -2 * nL)
-            else:
-                continue
-
+            full_idx = _full_param_index(result, pname)
             if full_idx is not None and free_mask[full_idx]:
                 free_idx = int(np.sum(free_mask[:full_idx]))
                 col_indices.append(free_idx)
                 labels.append(pname)
+        if not col_indices:
+            raise ValueError(f"None of {params} names a free (untied) Gaussian parameter.")
 
         n_plot = len(col_indices)
     else:
