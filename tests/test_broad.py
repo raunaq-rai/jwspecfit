@@ -517,3 +517,22 @@ class TestPerLineSelection:
         # Input narrow decrement: 9e-19 / 3e-19 = 3.0.
         assert fluxes["HALPHA"] / fluxes["HBETA"] == pytest.approx(3.0, rel=0.08)
         assert errors["HBETA"] > 0
+
+
+class TestLyaWithBroad:
+    """Lya is a 4-parameter skewed profile with no [A, mu, sigma] slot."""
+
+    def test_broad_balmer_test_runs_with_lya_fitted(self, prism_spectrum):
+        """Seeding the broad variants from the narrow fit must not index past Lya.
+
+        Lya is first in ``narrow_fit.line_names`` but absent from the Gaussian
+        block of ``params``, so positional seeding shifted every line and ran
+        off the end of the array (IndexError).
+        """
+        lines = ["Lya", "HBETA", "OIII_4959", "OIII_5007", "HALPHA"]
+        res = fit_with_broad(prism_spectrum, z=6.0, grating="PRISM", lines=lines,
+                             fit_balmer_broad=True, n_boot=0, n_boot_bic=0)
+        assert any(name != "narrow" for name in res.all_fits)  # a broad variant was fitted
+        assert "Lya" in res.best_fit.lines
+        for fit in res.all_fits.values():
+            assert fit.success

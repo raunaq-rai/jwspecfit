@@ -1028,16 +1028,16 @@ def _fit_model_variant(
         fit_lines_list = list(line_names)
 
     # Build parameter hints from narrow-only fit to seed narrow lines.
+    # Taken from the per-line results, not by indexing ``params``: Lya (a separate 4-parameter
+    # skewed profile, not one of the Gaussians) can be among the line names without a
+    # [A, mu, sigma] slot, which used to shift every index past it (IndexError).
     p0_hint = None
     if narrow_fit is not None and any_broad:
-        p0_hint = {}
-        nL_narrow = len(narrow_fit.line_names)
-        for i, name in enumerate(narrow_fit.line_names):
-            p0_hint[name] = (
-                narrow_fit.params[i],                    # amplitude
-                narrow_fit.params[nL_narrow + i],        # centroid
-                narrow_fit.params[2 * nL_narrow + i],    # sigma
-            )
+        p0_hint = {
+            name: (lr.amplitude, lr.centroid_A, lr.sigma_A)
+            for name, lr in narrow_fit.lines.items()
+            if name != "Lya"
+        }
 
     variant_label = _variant_label(broad_type, oiii_broad_type, hei_broad_type)
     result = fit_lines(
