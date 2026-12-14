@@ -138,3 +138,67 @@ def test_neiii_3968_no_longer_absorbed_by_hepsilon():
     assert with_3968.success and without.success
     assert with_3968.lines["HEPSILON"].flux / f_he == pytest.approx(1.0, abs=0.05)
     assert without.lines["HEPSILON"].flux / f_he > 1.5        # absorbs most of 3968
+
+
+# ===================================================================
+#  4. Broad [O III]: same upper level, so the same flux ratio per tier
+# ===================================================================
+
+class TestBroadOiiiRatio:
+    BROAD = ["HBETA", "OIII_4959", "OIII_5007", "OIII_5007_BROAD", "OIII_4959_BROAD",
+             "OIII_5007_BROAD2", "OIII_4959_BROAD2"]
+    RATIO = BRANCHING_RATIOS[("OIII_5007", "OIII_4959")]
+
+    @pytest.fixture(autouse=True)
+    def _broad_rest_wavelengths(self):
+        from jwspecfit.broad import _add_broad_lines
+
+        _add_broad_lines(["OIII_4959", "OIII_5007"], None, oiii_broad_type="both")
+
+    def test_broad_4959_fully_derived_per_tier(self):
+        cs, nL = ConstraintSet(self.BROAD), len(self.BROAD)
+        free, out = cs.free_mask(), cs.apply(np.random.default_rng(3).uniform(0.5, 2.0, 3 * nL))
+        for suffix in ("_BROAD", "_BROAD2"):
+            i, j = self.BROAD.index(f"OIII_5007{suffix}"), self.BROAD.index(f"OIII_4959{suffix}")
+            assert free[i] and not free[j] and not free[nL + j] and not free[2 * nL + j]
+            assert out[j] == pytest.approx(out[i] * self.RATIO)
+
+    def test_switch_off_frees_broad_flux_only(self):
+        cs, nL = ConstraintSet(self.BROAD, fix_branching_ratios=False), len(self.BROAD)
+        free, j = cs.free_mask(), self.BROAD.index("OIII_4959_BROAD")
+        assert free[j] and not free[nL + j] and not free[2 * nL + j]
+
+    def test_jax_ops_match_apply(self):
+        from jwspecmcmc.jax_likelihood import _compile_tying_ops
+
+        cs, nL = ConstraintSet(self.BROAD), len(self.BROAD)
+        p = np.random.default_rng(4).uniform(0.5, 2.0, 3 * nL)
+        p[~cs.free_mask()] = 0.0
+        q = p.copy()
+        for d, s, r in _compile_tying_ops(cs):
+            q[d] = q[s] * r
+        np.testing.assert_allclose(q, cs.apply(p))
+
+    def test_fit_with_broad_returns_the_atomic_ratio(self):
+        """An outflow on [O III]: the adopted broad 4959 is exactly broad 5007 / 2.984."""
+        from jwspecfit.broad import fit_with_broad
+
+        from .test_broad import _synthetic_g395m
+
+        z, f5007 = 5.0, 1e-18
+        comps = [(REST_LINES_A["HBETA"], 3e-19, 60), (REST_LINES_A["OIII_5007"], f5007, 60),
+                 (REST_LINES_A["OIII_4959"], f5007 * self.RATIO, 60),
+                 (REST_LINES_A["OIII_5007"], 0.6 * f5007, 700),
+                 (REST_LINES_A["OIII_4959"], 0.6 * f5007 * self.RATIO, 700)]
+        spec = _synthetic_g395m(z, comps, seed=6)
+        res = fit_with_broad(spec, z, lines=["HBETA", "OIII_4959", "OIII_5007"],
+                             fit_oiii_broad=True, n_boot=0, n_boot_bic=0)
+        lines = res.best_fit.lines
+        assert res.oiii_selected != "off"
+        broad = [s for s in ("_BROAD", "_BROAD2") if f"OIII_5007{s}" in lines]
+        # Dimensionless: approx's default abs=1e-12 would pass any ~1e-19 flux.
+        for s in broad:
+            ratio = lines[f"OIII_4959{s}"].flux / lines[f"OIII_5007{s}"].flux
+            assert ratio == pytest.approx(self.RATIO, rel=1e-9)   # was 0.346 when free
+        total = sum(lines[f"OIII_5007{s}"].flux for s in broad)
+        assert total / (0.6 * f5007) == pytest.approx(1.0, rel=0.15)

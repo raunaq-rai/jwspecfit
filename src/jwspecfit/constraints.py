@@ -180,7 +180,8 @@ class ConstraintSet:
     fix_branching_ratios : bool
         Fix every pair in :data:`BRANCHING_RATIOS` (flux ratio, velocity and
         width, overriding ``tie_uv_centroids`` for O III] 1661) and H8 to
-        :data:`H8_H9_RATIO` x H9.
+        :data:`H8_H9_RATIO` x H9.  Also fixes the broad [OIII] 4959/5007
+        flux ratio of each broad tier to the narrow pair's value.
     sigma_inst_A : dict of str to float, optional
         Instrumental Gaussian sigma (Angstrom) at each line's observed
         wavelength.  When given, width ties share the *intrinsic* velocity
@@ -419,11 +420,15 @@ class ConstraintSet:
             if broad_name in idx and narrow_name in idx:
                 ops.append((cen(broad_name), cen(narrow_name), 1.0))
 
-        # --- [OIII] broad doublet kinematics (same outflowing gas) ---
+        # --- [OIII] broad doublet: same outflowing gas, same upper level ---
+        # The flux ratio is the narrow pair's branching ratio: it is set by
+        # the A-values alone, whatever the kinematics.
         for suffix in ("_BROAD", "_BROAD2"):
             pri, sec = f"OIII_5007{suffix}", f"OIII_4959{suffix}"
             if pri in idx and sec in idx:
                 r = REST_LINES_A["OIII_4959"] / REST_LINES_A["OIII_5007"]
+                if self.fix_branching_ratios:
+                    ops.append((amp(sec), amp(pri), BRANCHING_RATIOS[("OIII_5007", "OIII_4959")]))
                 ops.append((cen(sec), cen(pri), r))
                 ops.append((wid(sec), wid(pri), r))
 
