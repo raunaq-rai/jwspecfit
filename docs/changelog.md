@@ -15,6 +15,10 @@ history on GitHub is the authoritative source.
   [A, μ, σ] slot, so every index after it was shifted. Seeds now come
   from the per-line results by name. Fits without Lyα get exactly the
   same seeds as before.
+- `plot_fit` raised `ValueError` (shape mismatch) on any fit that included
+  Lyα, for the same reason: the x-range was sliced out of `params` with a
+  line count that included Lyα. It now uses the per-line centroids and
+  widths, so the range also covers Lyα; fits without Lyα are unchanged.
 
 ### Wolf-Rayet bump multiplets
 

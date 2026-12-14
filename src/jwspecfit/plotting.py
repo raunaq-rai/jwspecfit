@@ -533,10 +533,11 @@ def plot_fit(
         ax_res.xaxis.set_major_formatter(sfmt)
 
         # Clip x-range to the outermost fitted lines ± 5σ margin.
-        if len(result.line_names) > 0:
-            nL = len(result.line_names)
-            centroids_A = result.params[nL: 2 * nL] / zp1
-            sigmas_A = result.params[2 * nL: 3 * nL] / zp1
+        # From the per-line results, not by slicing ``params``: Lya has no
+        # [A, mu, sigma] slot there, but its centroid and width belong in the range.
+        if len(result.lines) > 0:
+            centroids_A = np.array([lr.centroid_A for lr in result.lines.values()]) / zp1
+            sigmas_A = np.array([lr.sigma_A for lr in result.lines.values()]) / zp1
             xlim_lo_A = np.min(centroids_A - 5 * sigmas_A)
             xlim_hi_A = np.max(centroids_A + 5 * sigmas_A)
             if wave_unit == "A":

@@ -170,3 +170,24 @@ class TestLyaFitIntegration:
         assert lr.name == "Lya"
         assert lr.flux > 0
         assert np.isfinite(lr.centroid_A)
+
+
+class TestPlotFitWithLya:
+    """plot_fit must handle Lya, which has no [A, mu, sigma] slot in ``params``."""
+
+    def test_residual_xlim_spans_lya_and_gaussians(self, prism_spectrum):
+        import matplotlib
+
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+
+        from jwspecfit.fitter import fit_lines
+        from jwspecfit.plotting import plot_fit
+
+        result = fit_lines(prism_spectrum, z=6.0, grating="PRISM", n_boot=0,
+                           lines=["Lya", "HBETA", "OIII_4959", "OIII_5007", "HALPHA"])
+        fig = plot_fit(result)  # slicing params by len(line_names) raised ValueError
+        lo, hi = fig.axes[0].get_xlim()
+        plt.close(fig)
+        # Observed-frame axis (default): the range covers Lya as well as the Gaussians.
+        assert lo < result.lines["Lya"].centroid_A < result.lines["HALPHA"].centroid_A < hi
