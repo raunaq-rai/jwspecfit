@@ -4,7 +4,17 @@ This project does not yet follow a formal release schedule. Key
 additions are listed below in reverse chronological order. Commit
 history on GitHub is the authoritative source.
 
-## Unreleased
+## 1.2.4 — 2026-12-14
+
+### Broad-component BIC test with Lyα fitted
+
+- `fit_with_broad(..., fit_balmer_broad=True)` (and the other broad
+  tests) raised `IndexError` whenever `"Lya"` was among the lines. The
+  broad variants were seeded from the narrow-only fit by position in
+  `params`, but Lyα is a separate 4-parameter skewed profile with no
+  [A, μ, σ] slot, so every index after it was shifted. Seeds now come
+  from the per-line results by name. Fits without Lyα get exactly the
+  same seeds as before.
 
 ### Wolf-Rayet bump multiplets
 

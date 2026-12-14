@@ -21,8 +21,8 @@ authors:
     given-names: "Raunaq"
     affiliation: "UCL Department of Physics & Astronomy"
     email: "raunaq.rai.25@ucl.ac.uk"
-version: "1.2.3"
-date-released: "2026-12-10"
+version: "1.2.4"
+date-released: "2026-12-14"
 license: MIT
 repository-code: "https://github.com/raunaq-rai/jwspecfit"
 url: "https://jwspecfit.readthedocs.io/"
