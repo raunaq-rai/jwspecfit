@@ -4,6 +4,37 @@ This project does not yet follow a formal release schedule. Key
 additions are listed below in reverse chronological order. Commit
 history on GitHub is the authoritative source.
 
+## 1.2.5 — 2026-12-14
+
+### Broad [O III] 4959 flux tied by atomic physics (changes results)
+
+- The broad [O III] components (`OIII_4959_BROAD`/`_BROAD2`) shared the
+  velocity and width of broad 5007 but had a free flux. Both lines come
+  from the same upper level (¹D₂), so F(4959)/F(5007) is set by the
+  A-values alone, whatever the kinematics. Each broad tier now uses the
+  narrow pair's branching ratio, 1/2.984, in `jwspecfit` and `jwspecmcmc`.
+  `fix_branching_ratios=False` frees it again, together with the narrow pair.
+- Each broad [O III] tier now has one fewer free parameter. The BIC test
+  counts free parameters from the fit's own constraints, so the broad
+  models' BIC drops by about ln N per tier (the free flux had been
+  penalising them); marginal cases can now select a broad [O III]
+  component. On a synthetic outflow the free fit returned
+  4959/5007 = 0.346 instead of 0.335. Narrow-only fits and broad Balmer
+  and He I fits are unchanged.
+
+### jwspecmcmc corner and trace plots with Lyα
+
+- `plot_corner(result, params=[...])` plotted the wrong parameter, without
+  an error, when Lyα was fitted. `params=["A_HALPHA"]` showed the Hβ
+  centroid. `plot_traces(result, params=[...])` raised `ValueError`.
+  Both looked names up by position in `line_names`, which lists Lyα
+  first although it has no [A, μ, σ] slot. Results without Lyα are
+  unchanged.
+- `plot_traces` mapped `mu_`/`sigma_` of a line that was not fitted to
+  column 0 and plotted the first line's amplitude under that label; such
+  names are now skipped. Both plots raise a clear `ValueError` when no
+  name in `params` resolves, and accept old line keys (e.g. `sigma_Ha`).
+
 ## 1.2.4 — 2026-12-14
 
 ### Broad-component BIC test with Lyα fitted
