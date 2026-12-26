@@ -355,8 +355,9 @@ def fit_lines(
         :func:`jwspecfit.continuum.fit_continuum`.
     max_absorbed_frac, auto_widen
         Check of how much line flux the internal continuum absorbs, and
-        automatic widening of the masks of the lines that fail it
-        (narrow-only fits).  See :func:`jwspecfit.fitter.fit_lines`.
+        automatic widening of the masks of the lines that fail it (with
+        broad components, run on the selected model).  See
+        :func:`jwspecfit.fitter.fit_lines`.
 
     Returns
     -------
@@ -471,6 +472,7 @@ def fit_lines(
                     niii_optical_ratio_mode=niii_optical_ratio_mode,
                     tie_multiplet_width_to=tie_multiplet_width_to,
                     mask_kms=mask_kms, mask_kms_strong=mask_kms_strong,
+                    max_absorbed_frac=max_absorbed_frac, auto_widen=auto_widen,
                     _print_R=False,
                 )
             window_results.append(res)
@@ -542,6 +544,7 @@ def fit_lines(
         niii_optical_ratio_mode=niii_optical_ratio_mode,
         tie_multiplet_width_to=tie_multiplet_width_to,
         mask_kms=mask_kms, mask_kms_strong=mask_kms_strong,
+        max_absorbed_frac=max_absorbed_frac, auto_widen=auto_widen,
     )
     if save_path is not None:
         export_lines_txt(result.best_fit, save_path, z=z)

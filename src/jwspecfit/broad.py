@@ -182,6 +182,11 @@ class BroadFitResult:
     # Delegate common FitResult attributes to best_fit for API compatibility.
 
     @property
+    def continuum_check(self) -> dict | None:
+        """Absorbed-flux check of the selected model (see ``FitResult``)."""
+        return self.best_fit.continuum_check
+
+    @property
     def lines(self) -> dict:
         """Per-line results (delegates to ``best_fit.lines``)."""
         return self.best_fit.lines
@@ -1074,7 +1079,7 @@ def _fit_model_variant(
     return result, bic
 
 
-def fit_with_broad(
+def _fit_with_broad_single(
     spectrum: Spectrum,
     z: float,
     *,
@@ -1115,6 +1120,7 @@ def fit_with_broad(
     tie_multiplet_width_to: str | float | dict | None = None,
     mask_kms: float | None = None,
     mask_kms_strong: float | None = None,
+    mask_kms_lines: dict[str, float] | None = None,
     seed: int | None = 42,
     _print_R: bool = True,
 ) -> BroadFitResult:
@@ -1232,9 +1238,18 @@ def fit_with_broad(
     mask_kms, mask_kms_strong : float, optional
         Velocity half-width (km/s) of the continuum masks around ordinary
         and strong lines (``None``: 600 and 1500); see
-        :func:`jwspecfit.continuum.fit_continuum`.  The absorbed-flux check
-        of :func:`jwspecfit.fitter.fit_lines` does not run here: every model
-        is fitted on this one shared continuum.
+        :func:`jwspecfit.continuum.fit_continuum`.  Every model is fitted on
+        one shared continuum.
+    mask_kms_lines : dict, optional
+        Per-line mask half-widths (km/s), overriding the two above.
+    max_absorbed_frac : float
+        Threshold of the absorbed-flux check (default 0.01), run on the
+        selected model as in :func:`jwspecfit.fitter.fit_lines`; results in
+        ``best_fit.continuum_check`` and each line's ``absorbed_frac``.
+    auto_widen : bool
+        If ``True`` (default), widen the masks of flagged lines x1.5 (up to
+        three times) and repeat the whole selection on the new continuum,
+        since the continuum can change which model wins.
     seed : int or None
         Seed of the BIC bootstrap noise (default 42), so a rerun selects
         the same model.  ``None`` draws fresh noise each call.
@@ -1305,12 +1320,16 @@ def fit_with_broad(
 
     # Continuum, shared by every model variant (passed to each fit, so all
     # models are compared on the same continuum).
+    # Lines widened by the absorbed-flux check (a broad component's mask is
+    # centred on its narrow line) join the mask list.
+    cont_lines = narrow_lines + [n for n in (mask_kms_lines or {}) if n not in narrow_lines]
     continuum = fit_continuum(
         spectrum.wave_um, spectrum.flux_ujy, spectrum.err_ujy,
-        z, narrow_lines, grating=grating, R=R, deg=deg,
+        z, cont_lines, grating=grating, R=R, deg=deg,
         clip_sigma=clip_sigma, moving_average=moving_average,
         lya_break=lya_break or "Lya" in narrow_lines,
         mask_kms=mask_kms, mask_kms_strong=mask_kms_strong,
+        mask_kms_lines=mask_kms_lines,
     )
 
     # Settings every model variant shares (per-line stages).
@@ -1987,3 +2006,82 @@ def fit_with_broad(
         bic_hei_lines=bic_hei_lines,
         bic_hei_lines_bootstrap=bic_hei_lines_boot,
     )
+
+def fit_with_broad(
+    spectrum: Spectrum,
+    z: float,
+    *,
+    grating: str | None = None,
+    R: float | Callable | None = None,
+    lines: list[str] | None = None,
+    deg: int = 2,
+    fit_balmer_broad: bool = False,
+    balmer_broad_lines: list[str] | None = None,
+    fit_oiii_broad: bool = False,
+    fit_hei_broad: bool = False,
+    broad_selection: str = "per_line",
+    n_boot: int = 1000,
+    n_boot_bic: int = 100,
+    n_jobs: int = -1,
+    snr_threshold: float = 5.0,
+    oiii_snr_threshold: float = 5.0,
+    hei_snr_threshold: float = 5.0,
+    bic_delta: float = BIC_DELTA_THRESHOLD,
+    sigma_factor: float = 1.0,
+    centroid_vmax: float = 500.0,
+    centroid_max_sigma: float = 1.0,
+    moving_average: bool | int = False,
+    tie_uv_doublets: bool = True,
+    tie_uv_centroids: bool = True,
+    tie_uv_widths: bool = False,
+    sigma_overrides: dict[str, tuple[float, float]] | None = None,
+    centroid_overrides: dict[str, tuple[float, float]] | None = None,
+    niv_doublet_ratio: float | None = None,
+    ciii_doublet_ratio: float | None = None,
+    wave_range_A: tuple[float, float] | None = None,
+    clip_sigma: float = 2.5,
+    lya_break: bool = False,
+    tie_balmer_to_oiii: bool = True,
+    fix_blended_ratios: bool = False,
+    optical_multiplets: bool | list[str] = False,
+    niii_optical_ratio_mode: str = "lte",
+    tie_multiplet_width_to: str | float | dict | None = None,
+    mask_kms: float | None = None,
+    mask_kms_strong: float | None = None,
+    mask_kms_lines: dict[str, float] | None = None,
+    max_absorbed_frac: float = 0.01,
+    auto_widen: bool = True,
+    seed: int | None = 42,
+    _print_R: bool = True,
+) -> BroadFitResult:
+    from .continuum_check import continuum_check, widen_until_clean
+
+    kw = dict(locals())
+    for k in ("spectrum", "z", "max_absorbed_frac", "auto_widen", "continuum_check",
+              "widen_until_clean"):
+        kw.pop(k)
+    res_grating, res_R = grating or spectrum.grating, R or spectrum.R
+
+    def fit_once(overrides, it):
+        res = _fit_with_broad_single(
+            spectrum, z, **{**kw, "mask_kms_lines": overrides, "_print_R": _print_R and not it},
+        )
+        best = res.best_fit
+        names = list(best.line_names) + [n for n in (overrides or {}) if n not in best.line_names]
+        cont_kw = dict(
+            z=z, line_names=names, grating=res_grating, R=res_R, deg=deg,
+            clip_sigma=clip_sigma, moving_average=moving_average, lya_break=False,
+            mask_kms=mask_kms, mask_kms_strong=mask_kms_strong, mask_kms_lines=overrides,
+        )
+        check = continuum_check(best.spectrum.wave_um, best.spectrum.err_ujy,
+                                best.model_flux, best.continuum, best.lines, cont_kw)
+        best.continuum_check = check
+        for name, frac in check["absorbed_frac"].items():
+            best.lines[name].absorbed_frac = frac
+        return res, check, best.lines
+
+    return widen_until_clean(fit_once, mask_kms_lines, max_absorbed_frac, auto_widen,
+                             log=logger)
+
+
+fit_with_broad.__doc__ = _fit_with_broad_single.__doc__

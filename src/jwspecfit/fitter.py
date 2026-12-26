@@ -1542,37 +1542,21 @@ def fit_lines(
     _label: str = "",
     _p0_hint: dict[str, tuple[float, float, float]] | None = None,
 ) -> FitResult:
-    from .continuum_check import MAX_WIDEN_ITER, WIDEN_FACTOR, flag_absorbed
+    from .continuum_check import widen_until_clean
 
     kw = dict(locals())
-    for k in ("spectrum", "z", "max_absorbed_frac", "auto_widen", "flag_absorbed",
-              "MAX_WIDEN_ITER", "WIDEN_FACTOR"):
+    for k in ("spectrum", "z", "max_absorbed_frac", "auto_widen", "widen_until_clean"):
         kw.pop(k)
     kw["save_path"] = None
-    widened: dict[str, int] = {}
-    for it in range(MAX_WIDEN_ITER + 1):
-        result = _fit_lines_single(spectrum, z, **kw)
-        check = result.continuum_check
-        if check is None:
-            break
-        flagged = flag_absorbed(check, result.lines, max_absorbed_frac)
-        for name in flagged:
-            logger.warning(
-                "Continuum absorbs %.1f%% of %s (mask ±%.0f km/s)%s.",
-                100 * check["absorbed_frac"][name], name, check["mask_kms"][name],
-                "; widening its mask" if auto_widen and it < MAX_WIDEN_ITER else "",
-            )
-        if not flagged or not auto_widen or it == MAX_WIDEN_ITER:
-            break
-        new = dict(kw["mask_kms_lines"] or {})
-        for name in flagged:
-            new[name] = WIDEN_FACTOR * check["mask_kms"][name]
-            widened[name] = widened.get(name, 0) + 1
-        kw["mask_kms_lines"] = new
-        kw["_label"] = kw["_label"] or "continuum re-fit"
-    if check is not None:
-        check.update(flagged=flagged, widened=widened, iterations=it,
-                     max_absorbed_frac=max_absorbed_frac, auto_widen=auto_widen)
+
+    def fit_once(overrides, it):
+        label = kw["_label"] or ("continuum re-fit" if it else "")
+        res = _fit_lines_single(spectrum, z, **{**kw, "mask_kms_lines": overrides,
+                                                "_label": label})
+        return res, res.continuum_check, res.lines
+
+    result = widen_until_clean(fit_once, mask_kms_lines, max_absorbed_frac, auto_widen,
+                               log=logger)
     if save_path is not None:
         from .io import export_lines_txt
         export_lines_txt(result, save_path, z=z)

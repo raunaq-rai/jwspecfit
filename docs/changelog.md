@@ -32,8 +32,12 @@ history on GitHub is the authoritative source.
     line's mask is widened ×1.5, up to 3 times.
   - In `jwspecmcmc`, the widening is decided on a least-squares pre-fit,
     and the check is then run on the posterior-median model.
-  - The check does not run for an external continuum or in the
-    broad-component paths.
+  - With broad components (`fit_with_broad` in both packages), the check
+    runs on the selected model. Widening repeats the whole BIC selection
+    on the new continuum, because the continuum can change which model
+    wins. In `jwspecmcmc` the masks widened in the selection carry into
+    the MCMC continuum.
+  - The check does not run for an external continuum.
 - On narrow lines at the instrumental width, fluxes are unchanged to 0.5%.
   A core plus a 20% wing at 700 km/s recovers 0.990 of its flux at S/N 5
   (was 0.979).

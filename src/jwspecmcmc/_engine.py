@@ -179,6 +179,7 @@ def _fit_lines_mcmc(
     tie_multiplet_width_to: str | float | dict | None = None,
     mask_kms: float | None = None,
     mask_kms_strong: float | None = None,
+    mask_kms_lines: dict[str, float] | None = None,
     max_absorbed_frac: float = 0.01,
     auto_widen: bool = True,
 ) -> MCMCResult:
@@ -274,6 +275,8 @@ def _fit_lines_mcmc(
     mask_kms, mask_kms_strong : float, optional
         Velocity half-width (km/s) of the continuum masks around ordinary
         and strong lines (``None``: 600 and 1500; 0 disables).
+    mask_kms_lines : dict, optional
+        Per-line mask half-widths (km/s), overriding the two above.
     max_absorbed_frac : float
         Threshold of the absorbed-flux check of an internal continuum
         (default 0.01); see :func:`jwspecfit.fitter.fit_lines`.
@@ -397,7 +400,8 @@ def _fit_lines_mcmc(
         _cont_kwargs = dict(
             z=z, line_names=list(line_names), grating=grating, R=R, deg=deg,
             clip_sigma=clip_sigma, moving_average=moving_average, lya_break=_lya_break,
-            mask_kms=mask_kms, mask_kms_strong=mask_kms_strong, mask_kms_lines=None,
+            mask_kms=mask_kms, mask_kms_strong=mask_kms_strong,
+            mask_kms_lines=mask_kms_lines,
         )
         if auto_widen:
             # Widen the masks on a quick MLE fit, so the MCMC runs once.
@@ -415,13 +419,15 @@ def _fit_lines_mcmc(
                 niii_optical_ratio_mode=niii_optical_ratio_mode,
                 tie_multiplet_width_to=tie_multiplet_width_to,
                 mask_kms=mask_kms, mask_kms_strong=mask_kms_strong,
+                mask_kms_lines=mask_kms_lines,
                 max_absorbed_frac=max_absorbed_frac, auto_widen=True,
                 _label="continuum check",
             )
             _widen_check = _pre.continuum_check
             if _widen_check and _widen_check["widened"]:
                 _cont_kwargs["mask_kms_lines"] = {
-                    n: _widen_check["mask_kms"][n] for n in _widen_check["widened"]
+                    **(mask_kms_lines or {}),
+                    **{n: _widen_check["mask_kms"][n] for n in _widen_check["widened"]},
                 }
         continuum, continuum_err = fit_continuum(
             spec.wave_um, spec.flux_ujy, spec.err_ujy, return_err=True, **_cont_kwargs,
@@ -1196,6 +1202,10 @@ def _fit_with_broad_mcmc(
     optical_multiplets: bool | list[str] = False,
     niii_optical_ratio_mode: str = "lte",
     tie_multiplet_width_to: str | float | dict | None = None,
+    mask_kms: float | None = None,
+    mask_kms_strong: float | None = None,
+    max_absorbed_frac: float = 0.01,
+    auto_widen: bool = True,
 ) -> MCMCBroadFitResult:
     """Fit emission lines with BIC-based broad selection, then MCMC.
 
@@ -1270,6 +1280,14 @@ def _fit_with_broad_mcmc(
         If ``False`` (default), use polynomial continuum.  If ``True``,
         use a median filter with a default window of 75 pixels.  If an
         ``int``, use that as the median-filter window size.
+    mask_kms, mask_kms_strong : float, optional
+        Velocity half-width (km/s) of the continuum masks around ordinary
+        and strong lines (``None``: 600 and 1500; 0 disables).
+    max_absorbed_frac, auto_widen
+        Absorbed-flux check and mask widening.  Phase 1 widens on the
+        selected least-squares model (repeating the selection); phase 2
+        starts from those masks and checks the MCMC model.  The result's
+        ``continuum_check["widened"]`` and ``["iterations"]`` count both phases.
 
     Returns
     -------
@@ -1323,9 +1341,15 @@ def _fit_with_broad_mcmc(
         optical_multiplets=optical_multiplets,
         niii_optical_ratio_mode=niii_optical_ratio_mode,
         tie_multiplet_width_to=tie_multiplet_width_to,
+        mask_kms=mask_kms, mask_kms_strong=mask_kms_strong,
+        max_absorbed_frac=max_absorbed_frac, auto_widen=auto_widen,
     )
 
     selected_model = bic_result.selected_model
+    # Masks phase 1 widened, carried into the MCMC continuum.
+    _bic_check = bic_result.continuum_check or {}
+    _bic_widened = _bic_check.get("widened", {})
+    _mask_lines = {n: _bic_check["mask_kms"][n] for n in _bic_widened} or None
     best_mle = bic_result.best_fit
     winning_lines = best_mle.line_names
 
@@ -1377,7 +1401,16 @@ def _fit_with_broad_mcmc(
         optical_multiplets=optical_multiplets,
         niii_optical_ratio_mode=niii_optical_ratio_mode,
         tie_multiplet_width_to=tie_multiplet_width_to,
+        mask_kms=mask_kms, mask_kms_strong=mask_kms_strong, mask_kms_lines=_mask_lines,
+        max_absorbed_frac=max_absorbed_frac, auto_widen=auto_widen,
     )
+    _check = mcmc_result.continuum_check
+    if _check is not None and _bic_widened:
+        _w = dict(_bic_widened)
+        for n, k in _check.get("widened", {}).items():
+            _w[n] = _w.get(n, 0) + k
+        _check["widened"] = _w
+        _check["iterations"] = _check.get("iterations", 0) + _bic_check.get("iterations", 0)
 
     return MCMCBroadFitResult(
         mcmc_result=mcmc_result,

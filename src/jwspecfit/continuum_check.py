@@ -160,6 +160,62 @@ def flag_absorbed(check: dict, lines: dict, max_absorbed_frac: float) -> list[st
     return out
 
 
+def widen_until_clean(
+    fit_once,
+    mask_kms_lines: dict[str, float] | None,
+    max_absorbed_frac: float,
+    auto_widen: bool,
+    log: logging.Logger = logger,
+):
+    """Refit with wider masks around the lines the continuum absorbs.
+
+    Parameters
+    ----------
+    fit_once : callable
+        ``fit_once(mask_kms_lines, iteration) -> (result, check, lines)``:
+        one fit with the given per-line mask overrides, its
+        :func:`continuum_check` output (``None`` if the check does not
+        apply) and its ``{name: line result}``.
+    mask_kms_lines : dict or None
+        The caller's per-line overrides (km/s), the starting point.
+    max_absorbed_frac : float
+        Threshold of :func:`flag_absorbed`.
+    auto_widen : bool
+        Widen flagged masks by ``WIDEN_FACTOR`` and refit, up to
+        ``MAX_WIDEN_ITER`` times; if ``False`` only warn.
+    log : logging.Logger
+        Where the warnings go.
+
+    Returns
+    -------
+    object
+        The last fit's result.  Its ``check`` dict gains ``flagged``,
+        ``widened`` (``{line: times}``), ``iterations``,
+        ``max_absorbed_frac`` and ``auto_widen``.
+    """
+    overrides = dict(mask_kms_lines or {})
+    widened: dict[str, int] = {}
+    for it in range(MAX_WIDEN_ITER + 1):
+        result, check, lines = fit_once(overrides or None, it)
+        if check is None:
+            return result
+        flagged = flag_absorbed(check, lines, max_absorbed_frac)
+        for name in flagged:
+            log.warning(
+                "Continuum absorbs %.1f%% of %s (mask ±%.0f km/s)%s.",
+                100 * check["absorbed_frac"][name], name, check["mask_kms"][name],
+                "; widening its mask" if auto_widen and it < MAX_WIDEN_ITER else "",
+            )
+        if not flagged or not auto_widen or it == MAX_WIDEN_ITER:
+            break
+        for name in flagged:
+            overrides[name] = WIDEN_FACTOR * check["mask_kms"][name]
+            widened[name] = widened.get(name, 0) + 1
+    check.update(flagged=flagged, widened=widened, iterations=it,
+                 max_absorbed_frac=max_absorbed_frac, auto_widen=auto_widen)
+    return result
+
+
 def npz_fields(check: dict | None) -> dict[str, np.ndarray]:
     """Arrays to add to a saved ``.npz``: one ``absorbed_frac_<line>`` each and the JSON.
 

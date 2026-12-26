@@ -298,8 +298,8 @@ def fit_lines(
         in km/s; ``None`` leaves it free.
     mask_kms, mask_kms_strong, max_absorbed_frac, auto_widen
         Continuum line masks and the absorbed-flux check of an internal
-        continuum (narrow-only fits); see
-        :func:`jwspecmcmc._engine._fit_lines_mcmc`.
+        continuum; see :func:`jwspecmcmc._engine._fit_lines_mcmc` (with
+        broad components, :func:`jwspecmcmc._engine._fit_with_broad_mcmc`).
     sigma_overrides : dict, optional
         Per-line width bounds ``{line_name: (sigma_lo, sigma_hi)}`` in
         Angstrom, overriding the automatic grating-based bounds.
@@ -435,6 +435,8 @@ def fit_lines(
         optical_multiplets=optical_multiplets,
         niii_optical_ratio_mode=niii_optical_ratio_mode,
         tie_multiplet_width_to=tie_multiplet_width_to,
+        mask_kms=mask_kms, mask_kms_strong=mask_kms_strong,
+        max_absorbed_frac=max_absorbed_frac, auto_widen=auto_widen,
     )
 
 
@@ -489,6 +491,10 @@ def fit_with_broad(
     optical_multiplets: bool | list[str] = False,
     niii_optical_ratio_mode: str = "lte",
     tie_multiplet_width_to: str | float | dict | None = None,
+    mask_kms: float | None = None,
+    mask_kms_strong: float | None = None,
+    max_absorbed_frac: float = 0.01,
+    auto_widen: bool = True,
 ) -> MCMCBroadFitResult:
     """Fit emission lines with BIC-based broad selection, then MCMC.
 
@@ -578,6 +584,9 @@ def fit_with_broad(
     tie_multiplet_width_to : str, float, dict or None
         Tie the multiplet (and He II) intrinsic width to a line, or fix it
         in km/s; ``None`` leaves it free.
+    mask_kms, mask_kms_strong, max_absorbed_frac, auto_widen
+        Continuum line masks and the absorbed-flux check; see
+        :func:`jwspecmcmc._engine._fit_with_broad_mcmc`.
 
     Returns
     -------
@@ -632,6 +641,8 @@ def fit_with_broad(
         niii_optical_ratio_mode=niii_optical_ratio_mode,
         tie_multiplet_width_to=tie_multiplet_width_to,
         fix_blended_ratios=fix_blended_ratios,
+        mask_kms=mask_kms, mask_kms_strong=mask_kms_strong,
+        max_absorbed_frac=max_absorbed_frac, auto_widen=auto_widen,
     )
 
 

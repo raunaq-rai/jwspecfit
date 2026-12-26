@@ -168,3 +168,63 @@ def test_save_load_round_trip(tmp_path):
     back = load_result(path)
     assert back.continuum_check["widened"] == {"HALPHA_BROAD": 1}
     assert back.lines["HALPHA"].absorbed_frac == pytest.approx(res.lines["HALPHA"].absorbed_frac)
+
+
+# --- 5: broad-component path and the widening loop -----------------------------
+
+BROAD_KW = dict(lines=["HALPHA"], fit_balmer_broad=True, balmer_broad_lines=["HALPHA"],
+                R=1000, moving_average=200, n_boot=0, n_boot_bic=0)
+
+
+def test_broad_path_checks_and_widens(tmp_path):
+    from jwspecfit.broad import fit_with_broad
+    from jwspecfit.io import load_result, save_result
+
+    spec, F = _synth(5, wing_frac=0.3, wing_kms=900.0)
+    new = fit_with_broad(spec, 0.0, **BROAD_KW)
+    old = fit_with_broad(spec, 0.0, mask_kms=0, mask_kms_strong=0, auto_widen=False, **BROAD_KW)
+    chk = new.continuum_check
+    assert chk is new.best_fit.continuum_check
+    assert max(chk["absorbed_frac"].values()) < 0.01
+    assert max(old.continuum_check["absorbed_frac"].values()) > 0.05
+    # The selected broad component was flagged at 1500 km/s and widened once.
+    (name, times), = chk["widened"].items()
+    assert name.startswith("HALPHA_BROAD") and times == 1
+    assert chk["mask_kms"][name] == pytest.approx(2250.0)
+    assert new.lines[name].absorbed_frac == chk["absorbed_frac"][name]
+    assert sum(lr.flux for lr in new.lines.values()) / F > 0.98
+    save_result(new, tmp_path / "broad.npz")
+    assert load_result(tmp_path / "broad.npz").continuum_check["widened"] == chk["widened"]
+
+
+def test_broad_check_tests_the_continuum_that_was_fitted():
+    from jwspecfit.broad import fit_with_broad
+
+    spec, _ = _synth(50, wing_frac=0.0)
+    res = fit_with_broad(spec, 0.0, **BROAD_KW)
+    assert res.continuum_check["widened"] == {}
+    best = res.best_fit
+    again = fit_continuum(spec.wave_um, spec.flux_ujy, spec.err_ujy, 0.0, best.line_names,
+                          R=1000, moving_average=200)
+    np.testing.assert_array_equal(again, best.continuum)
+
+
+def test_widen_until_clean_stops_after_max_iterations():
+    from types import SimpleNamespace
+
+    from jwspecfit.continuum_check import MAX_WIDEN_ITER, WIDEN_FACTOR, widen_until_clean
+
+    seen = []
+
+    def fit_once(overrides, it):
+        seen.append(dict(overrides or {}))
+        kms = (overrides or {}).get("X", 600.0)
+        check = {"absorbed_frac": {"X": 0.5}, "mask_kms": {"X": kms}}
+        return "result", check, {"X": SimpleNamespace(flux=10.0, flux_err=1.0)}
+
+    assert widen_until_clean(fit_once, None, 0.01, True) == "result"
+    assert len(seen) == MAX_WIDEN_ITER + 1
+    assert seen[-1]["X"] == pytest.approx(600.0 * WIDEN_FACTOR**MAX_WIDEN_ITER)
+    seen.clear()
+    widen_until_clean(fit_once, {"Y": 900.0}, 0.01, False)
+    assert seen == [{"Y": 900.0}]

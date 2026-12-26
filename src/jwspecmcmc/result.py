@@ -654,6 +654,11 @@ class MCMCBroadFitResult:
         return self.mcmc_result.lines
 
     @property
+    def continuum_check(self) -> dict | None:
+        """Absorbed-flux check of the MCMC model (see ``MCMCResult``)."""
+        return self.mcmc_result.continuum_check
+
+    @property
     def flat_chains(self) -> np.ndarray:
         """Flattened posterior samples (full parameter space)."""
         return self.mcmc_result.flat_chains
