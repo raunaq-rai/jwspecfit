@@ -1113,6 +1113,8 @@ def fit_with_broad(
     optical_multiplets: bool | list[str] = False,
     niii_optical_ratio_mode: str = "lte",
     tie_multiplet_width_to: str | float | dict | None = None,
+    mask_kms: float | None = None,
+    mask_kms_strong: float | None = None,
     seed: int | None = 42,
     _print_R: bool = True,
 ) -> BroadFitResult:
@@ -1227,6 +1229,12 @@ def fit_with_broad(
     optical_multiplets, niii_optical_ratio_mode, tie_multiplet_width_to
         WR-bump multiplet fitting, as in :func:`jwspecfit.fitter.fit_lines`;
         applies to every model compared.
+    mask_kms, mask_kms_strong : float, optional
+        Velocity half-width (km/s) of the continuum masks around ordinary
+        and strong lines (``None``: 600 and 1500); see
+        :func:`jwspecfit.continuum.fit_continuum`.  The absorbed-flux check
+        of :func:`jwspecfit.fitter.fit_lines` does not run here: every model
+        is fitted on this one shared continuum.
     seed : int or None
         Seed of the BIC bootstrap noise (default 42), so a rerun selects
         the same model.  ``None`` draws fresh noise each call.
@@ -1302,6 +1310,7 @@ def fit_with_broad(
         z, narrow_lines, grating=grating, R=R, deg=deg,
         clip_sigma=clip_sigma, moving_average=moving_average,
         lya_break=lya_break or "Lya" in narrow_lines,
+        mask_kms=mask_kms, mask_kms_strong=mask_kms_strong,
     )
 
     # Settings every model variant shares (per-line stages).

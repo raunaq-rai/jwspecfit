@@ -166,6 +166,10 @@ def save_mcmc_result(
 
     # Per-line flux posteriors.
     save_kwargs.update(flux_posteriors)
+    # How much line flux the internal continuum absorbed.
+    from jwspecfit.continuum_check import npz_fields
+
+    save_kwargs.update(npz_fields(getattr(mcmc, "continuum_check", None)))
 
     # BIC metadata for MCMCBroadFitResult.
     if is_broad:
@@ -293,6 +297,13 @@ def load_mcmc_result(
         sampler_meta=sampler_meta,
         lya_params=lya_params,
     )
+    from jwspecfit.continuum_check import read_npz_check
+
+    mcmc.continuum_check = read_npz_check(data)
+    if mcmc.continuum_check is not None:
+        for name, frac in mcmc.continuum_check["absorbed_frac"].items():
+            if name in mcmc.lines:
+                mcmc.lines[name].absorbed_frac = frac
 
     # Results saved before continuum-noise limits existed carry none, and
     # upper_limit() would quietly fall back to the posterior width.  The

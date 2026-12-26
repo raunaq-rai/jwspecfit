@@ -150,6 +150,7 @@ class LineResult:
     cont_err_flam: float | None = None
     z: float | None = None
     ew0_err: float | None = None
+    absorbed_frac: float | None = None
 
     @property
     def ew_obs_A(self) -> float:
@@ -266,6 +267,12 @@ class FitResult:
     multiplet_flux_err : dict of str to float
         Bootstrap error of each optical multiplet's total flux (see
         :attr:`multiplets`).
+    continuum_check : dict or None
+        How much line flux the internal continuum absorbed (``None`` for an
+        external continuum): ``absorbed_frac`` and final ``mask_kms`` per
+        line, ``flagged``, ``widened``, ``iterations``, ``estimator`` and
+        ``max_absorbed_frac``.  Per line also in
+        :attr:`LineResult.absorbed_frac`.
     """
 
     lines: dict[str, LineResult]
@@ -280,6 +287,7 @@ class FitResult:
     success: bool = True
     lya_params: np.ndarray | None = None  # [A_peak, mu, sigma, alpha]
     multiplet_flux_err: dict[str, float] = field(default_factory=dict)
+    continuum_check: dict | None = None
 
     def __post_init__(self) -> None:
         _canonicalise_result_names(self)
@@ -524,7 +532,7 @@ def _grating_bounds(
     return (0.20 * pix, 1.0 * sig, 5.0 * sig * sigma_factor)
 
 
-def fit_lines(
+def _fit_lines_single(
     spectrum: Spectrum,
     z: float,
     *,
@@ -555,6 +563,9 @@ def fit_lines(
     optical_multiplets: bool | list[str] = False,
     niii_optical_ratio_mode: str = "lte",
     tie_multiplet_width_to: str | float | dict | None = None,
+    mask_kms: float | None = None,
+    mask_kms_strong: float | None = None,
+    mask_kms_lines: dict[str, float] | None = None,
     _label: str = "",
     _p0_hint: dict[str, tuple[float, float, float]] | None = None,
 ) -> FitResult:
@@ -661,6 +672,20 @@ def fit_lines(
         (default): width free.  A str or float applies to every multiplet
         and to He II 4686/5411; a dict sets each on its own, e.g.
         ``{"NIII": "ArIV_4741", "HeII": None}``.
+    mask_kms, mask_kms_strong, mask_kms_lines : optional
+        Continuum line masks: velocity half-widths (km/s) for ordinary
+        lines (``None``: 600), for strong lines (``None``: 1500) and per
+        line.  See :func:`jwspecfit.continuum.fit_continuum`.
+    max_absorbed_frac : float
+        After the fit the internal continuum estimator is run on a flat
+        continuum plus the best-fit line model, with the data's errors.  A
+        line with S/N > 3 whose window gains more than this fraction of its
+        flux is logged as a warning (default 0.01).  Skipped for an
+        external ``continuum``.
+    auto_widen : bool
+        If ``True`` (default), widen each flagged line's mask by 1.5 and
+        refit, up to 3 times.  Results are in
+        :attr:`FitResult.continuum_check`.
 
     Returns
     -------
@@ -785,6 +810,7 @@ def fit_lines(
     _cont_kwargs = dict(
         z=z, line_names=list(line_names), grating=grating, R=R, deg=deg,
         clip_sigma=clip_sigma, moving_average=moving_average, lya_break=_lya_break,
+        mask_kms=mask_kms, mask_kms_strong=mask_kms_strong, mask_kms_lines=mask_kms_lines,
     )
     cont_err = None
     if continuum is None:
@@ -1443,6 +1469,17 @@ def fit_lines(
         len(_noises), len(line_results), _sigma_v,
     )
 
+    # How much line flux the internal continuum absorbs (read-only).
+    _check = None
+    if cont_refit is not None and line_results:
+        from .continuum_check import continuum_check as _continuum_check
+
+        _check = _continuum_check(
+            spec.wave_um, spec.err_ujy, model_ujy, continuum, line_results, _cont_kwargs,
+        )
+        for _name, _frac in _check["absorbed_frac"].items():
+            line_results[_name].absorbed_frac = _frac
+
     fit_result = FitResult(
         lines=line_results,
         params=p_best,
@@ -1456,6 +1493,7 @@ def fit_lines(
         success=bool(result.success),
         lya_params=_lya_best,
         multiplet_flux_err=group_errs,
+        continuum_check=_check,
     )
 
     if save_path is not None:
@@ -1463,6 +1501,85 @@ def fit_lines(
         export_lines_txt(fit_result, save_path, z=z)
 
     return fit_result
+
+
+def fit_lines(
+    spectrum: Spectrum,
+    z: float,
+    *,
+    grating: str | None = None,
+    R: float | Callable | None = None,
+    lines: list[str] | None = None,
+    wave_range_A: tuple[float, float] | None = None,
+    deg: int = 2,
+    n_boot: int = 1000,
+    clip_sigma: float = 2.5,
+    n_jobs: int = -1,
+    save_path: str | Path | None = None,
+    sigma_factor: float = 1.0,
+    centroid_vmax: float = 500.0,
+    centroid_max_sigma: float = 1.0,
+    moving_average: bool | int = False,
+    tie_balmer_to_oiii: bool = True,
+    tie_uv_doublets: bool = True,
+    tie_uv_centroids: bool = True,
+    tie_uv_widths: bool = False,
+    sigma_overrides: dict[str, tuple[float, float]] | None = None,
+    centroid_overrides: dict[str, tuple[float, float]] | None = None,
+    lya_break: bool = False,
+    niv_doublet_ratio: float | None = None,
+    ciii_doublet_ratio: float | None = None,
+    fix_blended_ratios: bool = False,
+    continuum: np.ndarray | None = None,
+    optical_multiplets: bool | list[str] = False,
+    niii_optical_ratio_mode: str = "lte",
+    tie_multiplet_width_to: str | float | dict | None = None,
+    mask_kms: float | None = None,
+    mask_kms_strong: float | None = None,
+    mask_kms_lines: dict[str, float] | None = None,
+    max_absorbed_frac: float = 0.01,
+    auto_widen: bool = True,
+    _label: str = "",
+    _p0_hint: dict[str, tuple[float, float, float]] | None = None,
+) -> FitResult:
+    from .continuum_check import MAX_WIDEN_ITER, WIDEN_FACTOR, flag_absorbed
+
+    kw = dict(locals())
+    for k in ("spectrum", "z", "max_absorbed_frac", "auto_widen", "flag_absorbed",
+              "MAX_WIDEN_ITER", "WIDEN_FACTOR"):
+        kw.pop(k)
+    kw["save_path"] = None
+    widened: dict[str, int] = {}
+    for it in range(MAX_WIDEN_ITER + 1):
+        result = _fit_lines_single(spectrum, z, **kw)
+        check = result.continuum_check
+        if check is None:
+            break
+        flagged = flag_absorbed(check, result.lines, max_absorbed_frac)
+        for name in flagged:
+            logger.warning(
+                "Continuum absorbs %.1f%% of %s (mask ±%.0f km/s)%s.",
+                100 * check["absorbed_frac"][name], name, check["mask_kms"][name],
+                "; widening its mask" if auto_widen and it < MAX_WIDEN_ITER else "",
+            )
+        if not flagged or not auto_widen or it == MAX_WIDEN_ITER:
+            break
+        new = dict(kw["mask_kms_lines"] or {})
+        for name in flagged:
+            new[name] = WIDEN_FACTOR * check["mask_kms"][name]
+            widened[name] = widened.get(name, 0) + 1
+        kw["mask_kms_lines"] = new
+        kw["_label"] = kw["_label"] or "continuum re-fit"
+    if check is not None:
+        check.update(flagged=flagged, widened=widened, iterations=it,
+                     max_absorbed_frac=max_absorbed_frac, auto_widen=auto_widen)
+    if save_path is not None:
+        from .io import export_lines_txt
+        export_lines_txt(result, save_path, z=z)
+    return result
+
+
+fit_lines.__doc__ = _fit_lines_single.__doc__
 
 
 def _analytic_flux_err(

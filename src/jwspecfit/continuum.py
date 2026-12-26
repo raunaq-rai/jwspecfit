@@ -6,13 +6,136 @@ import logging
 
 import numpy as np
 
-from .lines import REST_LINES_A, canonical_line_names
+from .lines import REST_LINES_A, canonical_line_keys, canonical_line_names
 from .resolution import sigma_inst_A
 
 logger = logging.getLogger(__name__)
 
 _DEFAULT_MOVING_AVERAGE_WINDOW = 75
 _MA_CLIP_NSIGMA = 3.0  # σ_inst radius around each line where clipping is applied
+
+_C_KMS = 299792.458
+# Velocity half-widths of the line masks.  A line is masked over
+# max(mask_kms, n σ_inst) whatever its S/N: its wings sit below any
+# significance cut in a noisy spectrum but still bias a median filter.
+DEFAULT_MASK_KMS = 600.0
+DEFAULT_MASK_KMS_STRONG = 1500.0
+_MASK_NSIGMA_STRONG = 8.0
+# Lines strong enough that their wings need the wider window (the same set
+# as the line-free stellar-continuum fits of the stacking project).
+STRONG_LINES = frozenset({
+    "HALPHA", "HBETA", "HGAMMA", "OIII_4959", "OIII_5007", "NII_6549", "NII_6585",
+    "OII_3726", "OII_3729", "OII_doublet", "NeIII_3869", "CIII]_1907", "CIII]_1909",
+})
+
+
+def line_mask_half_widths(
+    line_names: list[str],
+    z: float,
+    wave_um: np.ndarray,
+    *,
+    grating: str | None = None,
+    R: float | None = None,
+    mask_kms: float | None = None,
+    mask_kms_strong: float | None = None,
+    line_mask_nsigma: float = 5.0,
+    mask_kms_lines: dict[str, float] | None = None,
+) -> dict[str, float]:
+    """Observed-frame half-width of the continuum mask around each line.
+
+    Parameters
+    ----------
+    line_names : list of str
+        Lines to mask (keys of ``REST_LINES_A``; unknown keys are skipped).
+    z : float
+        Source redshift.
+    wave_um : np.ndarray
+        Observed wavelength grid in microns (for the instrumental width).
+    grating, R : optional
+        Resolution model, as in :func:`jwspecfit.resolution.sigma_inst_A`.
+    mask_kms, mask_kms_strong : float, optional
+        Velocity half-width for ordinary and for :data:`STRONG_LINES`
+        (default :data:`DEFAULT_MASK_KMS` and
+        :data:`DEFAULT_MASK_KMS_STRONG`).  Zero (or negative) switches the
+        mask off for that class.
+    line_mask_nsigma : float
+        Floor of an ordinary line's window in instrumental σ (default 5);
+        strong lines use 8.
+    mask_kms_lines : dict of str to float, optional
+        Per-line velocity half-width replacing the class value (used to
+        widen the mask around one line).
+
+    Returns
+    -------
+    dict of str to float
+        ``{line: half-width in Å}``; a disabled line maps to 0.  A broad
+        component (``_BROAD`` / ``_BROAD2``) takes its base line's class.
+    """
+    kms_weak = DEFAULT_MASK_KMS if mask_kms is None else float(mask_kms)
+    kms_strong = DEFAULT_MASK_KMS_STRONG if mask_kms_strong is None else float(mask_kms_strong)
+    overrides = dict(canonical_line_keys(mask_kms_lines or {}, warn=False))
+    names = [n for n in canonical_line_names(list(line_names)) if n in REST_LINES_A]
+    if not names:
+        return {}
+    lam_obs = np.array([REST_LINES_A[n] * (1.0 + z) for n in names])
+    wave_A = wave_um * 1e4
+    sig_grid = sigma_inst_A(wave_um, grating=grating, R=R)
+    sig = sig_grid[np.argmin(np.abs(wave_A[:, None] - lam_obs[None, :]), axis=0)]
+    halves = {}
+    for name, lam, s in zip(names, lam_obs, sig):
+        strong = name.replace("_BROAD2", "").replace("_BROAD", "") in STRONG_LINES
+        kms = overrides.get(name, kms_strong if strong else kms_weak)
+        nsig = _MASK_NSIGMA_STRONG if strong else line_mask_nsigma
+        halves[name] = max(lam * kms / _C_KMS, nsig * s) if kms > 0 else 0.0
+    return halves
+
+
+def _window_mask(wave_A: np.ndarray, z: float, halves: dict[str, float]) -> np.ndarray:
+    """Union of the line windows (overlapping windows merge into one run)."""
+    mask = np.zeros(len(wave_A), dtype=bool)
+    for name, half in halves.items():
+        if half > 0:
+            mask |= np.abs(wave_A - REST_LINES_A[name] * (1.0 + z)) < half
+    return mask
+
+
+def _fill_gaps(x: np.ndarray, y: np.ndarray, use: np.ndarray, k: int) -> np.ndarray:
+    """Fill every run of unused pixels by a line between local medians.
+
+    Each run is bridged linearly from the median (in *x* and *y*) of up to
+    *k* used pixels on its left to that of up to *k* used pixels on its
+    right; a run at either end of the array takes the one-sided median.
+    Anchoring on medians rather than on the single adjacent pixels keeps a
+    low-S/N spectrum from setting the whole fill with two noisy pixels.
+
+    Parameters
+    ----------
+    x, y : np.ndarray
+        Coordinates and values.
+    use : np.ndarray of bool
+        Pixels to keep; at least one must be ``True``.
+    k : int
+        Number of anchor pixels per side (at least 1).
+
+    Returns
+    -------
+    np.ndarray
+        Copy of *y* with the unused pixels filled.
+    """
+    out = np.array(y, dtype=float)
+    good = np.flatnonzero(use)
+    bad = ~use
+    edges = np.flatnonzero(np.diff(np.concatenate(([0], bad.astype(np.int8), [0]))))
+    for start, stop in zip(edges[::2], edges[1::2]):
+        n_left = np.searchsorted(good, start)
+        left, right = good[max(n_left - k, 0):n_left], good[n_left:n_left + k]
+        if left.size and right.size:
+            xl, yl = np.median(x[left]), np.median(y[left])
+            xr, yr = np.median(x[right]), np.median(y[right])
+            out[start:stop] = yl + (yr - yl) * (x[start:stop] - xl) / (xr - xl)
+        else:
+            out[start:stop] = np.median(y[left if left.size else right])
+    return out
 
 
 def fit_continuum(
@@ -27,10 +150,13 @@ def fit_continuum(
     deg: int = 2,
     clip_sigma: float = 2.5,
     n_iter: int = 5,
-    line_mask_nsigma: float = 6.0,
+    line_mask_nsigma: float = 5.0,
     moving_average: bool | int = False,
     lya_break: bool = False,
     return_err: bool = False,
+    mask_kms: float | None = None,
+    mask_kms_strong: float | None = None,
+    mask_kms_lines: dict[str, float] | None = None,
 ) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
     """Fit a continuum with emission-line masking.
 
@@ -38,10 +164,22 @@ def fit_continuum(
 
     - **Polynomial** (default): fit a polynomial of degree *deg* to unmasked
       pixels with iterative σ-clipping.
-    - **Median filter** (``moving_average``): apply a
-      ``scipy.ndimage.median_filter`` to unmasked pixels and interpolate to
-      the full wavelength grid.  Useful for stacked spectra where the
-      continuum shape varies across the wavelength range.
+    - **Median filter** (``moving_average``): a
+      ``scipy.ndimage.median_filter`` followed by a boxcar of the same
+      width, run on the full pixel grid after the masked pixels have been
+      filled in.  Useful for stacked spectra where the continuum shape
+      varies across the wavelength range.
+
+    Both modes mask a fixed velocity window around every line in
+    *line_names*, whatever its S/N: ``max(mask_kms, line_mask_nsigma σ_inst)``
+    for ordinary lines and ``max(mask_kms_strong, 8 σ_inst)`` for
+    :data:`STRONG_LINES` (Hα, Hβ, Hγ, [O III], [N II], [O II], [Ne III]
+    3869, C III]).  Overlapping windows merge.  The windows replace the
+    old masks of ``max(3 σ_inst, 20 Å)`` (median filter, clipping only
+    pixels > *clip_sigma* above the continuum) and
+    ``max(6 σ_inst, 20 Å)`` (polynomial): in a noisy spectrum a strong
+    line's wings sit below any significance cut, survive, and were smeared
+    into the continuum as a hump under the line.
 
     Parameters
     ----------
@@ -67,7 +205,8 @@ def fit_continuum(
     n_iter : int
         Number of clipping iterations (default 5).
     line_mask_nsigma : float
-        Number of instrumental σ to mask around each line (default 6).
+        Floor of an ordinary line's mask half-width, in instrumental σ
+        (default 5; strong lines use 8).
     moving_average : bool or int
         If ``False`` (default), use the polynomial continuum.  If ``True``,
         use a median filter with a default window of
@@ -77,6 +216,15 @@ def fit_continuum(
         Needed for an equivalent-width error, where the continuum term
         is often larger than the line-flux term.  Default ``False``, so
         existing callers are unaffected.
+    mask_kms : float, optional
+        Velocity half-width (km/s) of an ordinary line's mask; ``None``
+        means 600.  Zero switches these masks off.
+    mask_kms_strong : float, optional
+        Velocity half-width (km/s) of a strong line's mask; ``None`` means
+        1500.  Zero switches these masks off.
+    mask_kms_lines : dict of str to float, optional
+        Per-line half-width (km/s) replacing the class value, e.g. after
+        :func:`jwspecfit.fit_lines` widened one line's mask.
 
     Returns
     -------
@@ -92,6 +240,13 @@ def fit_continuum(
     reduced chi-square: a low-order polynomial is an approximation to a
     real continuum rather than the truth, and the scaling lets a poor fit
     widen the error instead of hiding behind the formal one.
+
+    In the median-filter path each masked run (lines, invalid pixels and
+    clipped outliers) is filled by a straight line between the medians of
+    up to half a filter window of unmasked pixels on either side, so the
+    filters see a uniform grid and their window is a fixed width in
+    wavelength.  The positive outliers within ``max(3 σ_inst, 20 Å)`` of a
+    line are still clipped iteratively on top of the velocity mask.
 
     The median-filter path (*moving_average*) has no parametric
     covariance, so its uncertainty is returned as NaN -- "unavailable",
@@ -124,6 +279,11 @@ def fit_continuum(
         from scipy.ndimage import median_filter, uniform_filter1d
 
         sig_inst = sigma_inst_A(wave_um, grating=grating, R=R)
+        line_mask = _window_mask(wave_A, z, line_mask_half_widths(
+            line_names, z, wave_um, grating=grating, R=R, mask_kms=mask_kms,
+            mask_kms_strong=mask_kms_strong, line_mask_nsigma=line_mask_nsigma,
+            mask_kms_lines=mask_kms_lines,
+        ))
 
         # Build a narrow "near-line" mask: pixels within ±_MA_CLIP_NSIGMA
         # of any known line.  Sigma-clipping is restricted to these pixels;
@@ -137,48 +297,42 @@ def fit_continuum(
             clip_half = max(_MA_CLIP_NSIGMA * sig_inst[idx_near], 20.0)
             near_line |= np.abs(wave_A - lam_obs_A) < clip_half
 
-        n_valid = int(np.sum(valid))
-        if n_valid < 3:
+        good = valid & ~line_mask
+        n_good = int(np.sum(good))
+        if n_good < 3:
             logger.warning(
-                "Too few valid pixels (%d) for median filter; returning zeros.",
-                n_valid,
+                "Too few unmasked valid pixels (%d) for median filter; returning zeros.",
+                n_good,
             )
             zeros = np.zeros_like(flux_ujy)
             return (zeros, np.full_like(flux_ujy, np.nan)) if return_err else zeros
 
-        # Ensure window is odd and does not exceed the number of valid pixels.
-        win = min(_ma_window, n_valid)
+        # Odd window, no longer than the grid.
+        win = min(_ma_window, len(wave_um))
         if win % 2 == 0:
             win += 1
+        win = min(win, len(wave_um))
 
-        mask = valid.copy()
+        def _smooth(use: np.ndarray) -> np.ndarray:
+            # Filters run on the full grid with the gaps filled, so the
+            # window is a fixed width in wavelength.  A boxcar pass smooths
+            # out the median filter's staircase.
+            filled = _fill_gaps(wave_um, flux_ujy, use, k=max(win // 2, 1))
+            return uniform_filter1d(median_filter(filled, size=win), size=win)
 
+        mask = good
+        cont = _smooth(mask)
         for _ in range(n_iter):
-            idx_mask = np.where(mask)[0]
-            if len(idx_mask) < 3:
-                break
-            smoothed = median_filter(
-                flux_ujy[idx_mask], size=min(win, len(idx_mask)),
-            )
-            # Boxcar pass to smooth out the median filter's staircase.
-            smoothed = uniform_filter1d(smoothed, size=min(win, len(idx_mask)))
-            cont = np.interp(wave_um, wave_um[idx_mask], smoothed)
             resid = flux_ujy - cont
             # Only clip positive outliers near known line positions.
             norm_resid = np.where(err_ujy > 0, resid / err_ujy, 0.0)
             clip_out = near_line & (norm_resid >= clip_sigma)
-            mask = valid & ~clip_out
-
-        # Final smoothing on surviving pixels.
-        idx_mask = np.where(mask)[0]
-        if len(idx_mask) >= 3:
-            smoothed = median_filter(
-                flux_ujy[idx_mask], size=min(win, len(idx_mask)),
-            )
-            smoothed = uniform_filter1d(smoothed, size=min(win, len(idx_mask)))
-            continuum = np.interp(wave_um, wave_um[idx_mask], smoothed)
-        else:
-            continuum = cont
+            new_mask = good & ~clip_out
+            if np.sum(new_mask) < 3 or np.array_equal(new_mask, mask):
+                break
+            mask = new_mask
+            cont = _smooth(mask)
+        continuum = cont
 
         if lya_break:
             continuum = _apply_lya_break(wave_A, continuum, lya_obs_A)
@@ -191,17 +345,11 @@ def fit_continuum(
 
     # ---- Polynomial path (default) ----
     # Build line mask.
-    sig_inst = sigma_inst_A(wave_um, grating=grating, R=R)
-    line_mask = np.zeros(len(wave_A), dtype=bool)
-
-    for name in line_names:
-        if name not in REST_LINES_A:
-            continue
-        lam_obs_A = REST_LINES_A[name] * (1.0 + z)
-        # Mask width = max(line_mask_nsigma * sigma_inst, a minimum of 20 Å)
-        idx_near = np.argmin(np.abs(wave_A - lam_obs_A))
-        mask_half = max(line_mask_nsigma * sig_inst[idx_near], 20.0)
-        line_mask |= np.abs(wave_A - lam_obs_A) < mask_half
+    line_mask = _window_mask(wave_A, z, line_mask_half_widths(
+        line_names, z, wave_um, grating=grating, R=R, mask_kms=mask_kms,
+        mask_kms_strong=mask_kms_strong, line_mask_nsigma=line_mask_nsigma,
+        mask_kms_lines=mask_kms_lines,
+    ))
 
     use = valid & ~line_mask
     if np.sum(use) < deg + 1:

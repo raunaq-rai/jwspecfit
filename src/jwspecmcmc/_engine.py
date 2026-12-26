@@ -177,6 +177,10 @@ def _fit_lines_mcmc(
     optical_multiplets: bool | list[str] = False,
     niii_optical_ratio_mode: str = "lte",
     tie_multiplet_width_to: str | float | dict | None = None,
+    mask_kms: float | None = None,
+    mask_kms_strong: float | None = None,
+    max_absorbed_frac: float = 0.01,
+    auto_widen: bool = True,
 ) -> MCMCResult:
     """Fit emission lines using MCMC sampling.
 
@@ -267,6 +271,16 @@ def _fit_lines_mcmc(
     tie_multiplet_width_to : str, float, dict or None
         Tie the multiplet (and He II) intrinsic width to a line, or fix it
         in km/s; ``None`` leaves it free.
+    mask_kms, mask_kms_strong : float, optional
+        Velocity half-width (km/s) of the continuum masks around ordinary
+        and strong lines (``None``: 600 and 1500; 0 disables).
+    max_absorbed_frac : float
+        Threshold of the absorbed-flux check of an internal continuum
+        (default 0.01); see :func:`jwspecfit.fitter.fit_lines`.
+    auto_widen : bool
+        If ``True`` (default), the masks are widened on a quick MLE fit
+        before sampling (the MCMC itself runs once), and the check is
+        repeated on the MCMC model; results in ``continuum_check``.
 
     Returns
     -------
@@ -377,13 +391,40 @@ def _fit_lines_mcmc(
     _lya_in_lines = "Lya" in line_names
     _lya_break = _lya_in_lines
 
+    _cont_kwargs = None
+    _widen_check = None
     if continuum is None:
+        _cont_kwargs = dict(
+            z=z, line_names=list(line_names), grating=grating, R=R, deg=deg,
+            clip_sigma=clip_sigma, moving_average=moving_average, lya_break=_lya_break,
+            mask_kms=mask_kms, mask_kms_strong=mask_kms_strong, mask_kms_lines=None,
+        )
+        if auto_widen:
+            # Widen the masks on a quick MLE fit, so the MCMC runs once.
+            from jwspecfit.fitter import fit_lines as _fit_lines_check
+
+            _pre = _fit_lines_check(
+                spec, z, grating=grating, R=R, lines=list(line_names), deg=deg, n_boot=0,
+                clip_sigma=clip_sigma, moving_average=moving_average,
+                tie_balmer_to_oiii=tie_balmer_to_oiii, tie_uv_doublets=tie_uv_doublets,
+                tie_uv_centroids=tie_uv_centroids, tie_uv_widths=tie_uv_widths,
+                sigma_overrides=sigma_overrides, centroid_overrides=centroid_overrides,
+                niv_doublet_ratio=niv_doublet_ratio, ciii_doublet_ratio=ciii_doublet_ratio,
+                fix_blended_ratios=fix_blended_ratios, lya_break=_lya_break,
+                sigma_factor=sigma_factor, optical_multiplets=_mp_keys,
+                niii_optical_ratio_mode=niii_optical_ratio_mode,
+                tie_multiplet_width_to=tie_multiplet_width_to,
+                mask_kms=mask_kms, mask_kms_strong=mask_kms_strong,
+                max_absorbed_frac=max_absorbed_frac, auto_widen=True,
+                _label="continuum check",
+            )
+            _widen_check = _pre.continuum_check
+            if _widen_check and _widen_check["widened"]:
+                _cont_kwargs["mask_kms_lines"] = {
+                    n: _widen_check["mask_kms"][n] for n in _widen_check["widened"]
+                }
         continuum, continuum_err = fit_continuum(
-            spec.wave_um, spec.flux_ujy, spec.err_ujy, z, line_names,
-            grating=grating, R=R, deg=deg, clip_sigma=clip_sigma,
-            moving_average=moving_average,
-            lya_break=_lya_break,
-            return_err=True,
+            spec.wave_um, spec.flux_ujy, spec.err_ujy, return_err=True, **_cont_kwargs,
         )
     flux_sub = spec.flux_ujy - continuum
 
@@ -1058,6 +1099,25 @@ def _fit_lines_mcmc(
     if chains_raw is not None:
         convergence = summarise_convergence(chains_raw)
 
+    # Absorbed-flux check on the MCMC model (internal continuum only).
+    _check = None
+    if _cont_kwargs is not None and line_results:
+        from jwspecfit.continuum_check import continuum_check, flag_absorbed
+
+        _check = continuum_check(spec.wave_um, spec.err_ujy, model_ujy_median, continuum,
+                                 line_results, _cont_kwargs)
+        for _name, _frac in _check["absorbed_frac"].items():
+            line_results[_name].absorbed_frac = _frac
+        _flagged = flag_absorbed(_check, line_results, max_absorbed_frac)
+        for _name in _flagged:
+            logger.warning("Continuum absorbs %.1f%% of %s in the MCMC model (mask ±%.0f km/s).",
+                           100 * _check["absorbed_frac"][_name], _name, _check["mask_kms"][_name])
+        _check.update(
+            flagged=_flagged, max_absorbed_frac=max_absorbed_frac, auto_widen=auto_widen,
+            widened=_widen_check["widened"] if _widen_check else {},
+            iterations=_widen_check["iterations"] if _widen_check else 0,
+        )
+
     # ------------------------------------------------------------------
     # 12. Assemble MCMCResult
     # ------------------------------------------------------------------
@@ -1077,6 +1137,7 @@ def _fit_lines_mcmc(
         sampler_name=sampler_result["sampler_name"],
         sampler_meta=sampler_result["sampler_meta"],
         lya_params=_lya_best,
+        continuum_check=_check,
     )
 
 

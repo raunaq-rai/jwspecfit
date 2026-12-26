@@ -225,6 +225,10 @@ def fit_lines(
     optical_multiplets: bool | list[str] = False,
     niii_optical_ratio_mode: str = "lte",
     tie_multiplet_width_to: str | float | dict | None = None,
+    mask_kms: float | None = None,
+    mask_kms_strong: float | None = None,
+    max_absorbed_frac: float = 0.01,
+    auto_widen: bool = True,
 ) -> FitResult | BroadFitResult:
     """Fit emission lines in a spectrum.
 
@@ -345,6 +349,14 @@ def fit_lines(
     tie_multiplet_width_to : str, float, dict or None
         Tie the multiplet (and He II) intrinsic width to a line, or fix it
         in km/s; ``None`` leaves it free.
+    mask_kms, mask_kms_strong : float, optional
+        Velocity half-width (km/s) of the continuum masks around ordinary
+        and strong lines (``None``: 600 and 1500; 0 disables).  See
+        :func:`jwspecfit.continuum.fit_continuum`.
+    max_absorbed_frac, auto_widen
+        Check of how much line flux the internal continuum absorbs, and
+        automatic widening of the masks of the lines that fail it
+        (narrow-only fits).  See :func:`jwspecfit.fitter.fit_lines`.
 
     Returns
     -------
@@ -425,7 +437,9 @@ def fit_lines(
                     optical_multiplets=optical_multiplets,
                     niii_optical_ratio_mode=niii_optical_ratio_mode,
                     tie_multiplet_width_to=tie_multiplet_width_to,
+                    mask_kms=mask_kms, mask_kms_strong=mask_kms_strong,
                     fix_blended_ratios=fix_blended_ratios,
+                    max_absorbed_frac=max_absorbed_frac, auto_widen=auto_widen,
                     _label=win_label,
                 )
             else:
@@ -456,6 +470,7 @@ def fit_lines(
                     optical_multiplets=optical_multiplets,
                     niii_optical_ratio_mode=niii_optical_ratio_mode,
                     tie_multiplet_width_to=tie_multiplet_width_to,
+                    mask_kms=mask_kms, mask_kms_strong=mask_kms_strong,
                     _print_R=False,
                 )
             window_results.append(res)
@@ -490,7 +505,9 @@ def fit_lines(
             optical_multiplets=optical_multiplets,
             niii_optical_ratio_mode=niii_optical_ratio_mode,
             tie_multiplet_width_to=tie_multiplet_width_to,
+            mask_kms=mask_kms, mask_kms_strong=mask_kms_strong,
             fix_blended_ratios=fix_blended_ratios,
+            max_absorbed_frac=max_absorbed_frac, auto_widen=auto_widen,
         )
 
     result = fit_with_broad(
@@ -524,6 +541,7 @@ def fit_lines(
         optical_multiplets=optical_multiplets,
         niii_optical_ratio_mode=niii_optical_ratio_mode,
         tie_multiplet_width_to=tie_multiplet_width_to,
+        mask_kms=mask_kms, mask_kms_strong=mask_kms_strong,
     )
     if save_path is not None:
         export_lines_txt(result.best_fit, save_path, z=z)

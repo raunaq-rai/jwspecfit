@@ -4,6 +4,40 @@ This project does not yet follow a formal release schedule. Key
 additions are listed below in reverse chronological order. Commit
 history on GitHub is the authoritative source.
 
+## Unreleased
+
+### Continuum line masks in velocity, plus an absorbed-flux check (changes results)
+
+- `fit_continuum` masked a line only within max(3σ_inst, 20 Å), and only
+  where it was 2.5σ above the continuum. At low S/N, line wings beyond that
+  window were smoothed into the continuum as a hump under the line. On the
+  faint UV composite this hump was +0.28 at Hα (2.4σ).
+- Each line is now masked within ±max(v λ/c, n σ_inst):
+  - 600 km/s and 5σ_inst by default;
+  - 1500 km/s and 8σ_inst for strong lines (`STRONG_LINES`).
+
+  The settings are `mask_kms=`, `mask_kms_strong=` and `mask_kms_lines=`
+  (per line). The masked gaps are filled linearly between the medians of
+  the pixels on each side, and the filters then run on the full grid. The
+  polynomial path uses the same windows. `line_mask_nsigma` now defaults
+  to 5 (was 6).
+- New absorbed-flux check, for fits that estimate the continuum
+  internally:
+  - The fitted model is put on a flat continuum, and the continuum is
+    re-estimated with the same settings.
+  - The excess is integrated over ±3σ of each line and stored as
+    `absorbed_frac` per line, `result.continuum_check` and in the npz.
+  - If a line with S/N > 3 loses more than `max_absorbed_frac` (default
+    1%), a warning is logged. With `auto_widen=True` (the default), that
+    line's mask is widened ×1.5, up to 3 times.
+  - In `jwspecmcmc`, the widening is decided on a least-squares pre-fit,
+    and the check is then run on the posterior-median model.
+  - The check does not run for an external continuum or in the
+    broad-component paths.
+- On narrow lines at the instrumental width, fluxes are unchanged to 0.5%.
+  A core plus a 20% wing at 700 km/s recovers 0.990 of its flux at S/N 5
+  (was 0.979).
+
 ## 1.2.5 — 2026-12-14
 
 ### Broad [O III] 4959 flux tied by atomic physics (changes results)

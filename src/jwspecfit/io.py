@@ -659,8 +659,11 @@ def save_result(result: "FitResult", path: str | Path) -> None:
             "ul_method": lr.ul_method,
         }
 
+    from .continuum_check import npz_fields
+
     np.savez_compressed(
         path,
+        **npz_fields(getattr(result, "continuum_check", None)),
         # Arrays
         params=result.params,
         model_flux=result.model_flux,
@@ -750,6 +753,13 @@ def load_result(path: str | Path) -> "FitResult":
         line_names=line_names,
         success=bool(data["success"][0]),
     )
+    from .continuum_check import read_npz_check
+
+    result.continuum_check = read_npz_check(data)
+    if result.continuum_check is not None:
+        for name, frac in result.continuum_check["absorbed_frac"].items():
+            if name in result.lines:
+                result.lines[name].absorbed_frac = frac
 
     # Results saved before continuum-noise limits existed carry none, and
     # upper_limit() would quietly fall back to the bootstrap flux error.

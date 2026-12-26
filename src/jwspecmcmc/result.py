@@ -123,6 +123,7 @@ class MCMCLineResult:
     cont_flam: float | None = None
     cont_err_flam: float | None = None
     z: float | None = None
+    absorbed_frac: float | None = None
 
     @property
     def ew_obs_A(self) -> float:
@@ -251,6 +252,7 @@ class MCMCResult:
     sampler_name: str = ""
     sampler_meta: dict[str, Any] = field(default_factory=dict)
     lya_params: np.ndarray | None = None  # [A_peak, mu, sigma, alpha]
+    continuum_check: dict | None = None
 
     def __post_init__(self) -> None:
         _canonicalise_result_names(self)
